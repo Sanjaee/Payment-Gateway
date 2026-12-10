@@ -1,0 +1,1279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SatoshiMart — Non-Custodial Bitcoin Gateway Demo (White-Label JSON &amp; Snap)</title>
+  <style>
+    :root {
+      --bg: #090d16;
+      --surface: #111827;
+      --surface-2: #1a2334;
+      --border: #263248;
+      --fg: #f3f4f6;
+      --muted: #9ca3af;
+      --accent: #f7931a;
+      --accent-hover: #ea8308;
+      --green: #10b981;
+      --red: #ef4444;
+      --amber: #f59e0b;
+      --blue: #3b82f6;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: radial-gradient(circle at top right, #1b2234 0%, var(--bg) 55%);
+      color: var(--fg);
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+    .container { max-width: 1240px; margin: 0 auto; padding: 20px; }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 14px; padding-bottom: 18px; border-bottom: 1px solid var(--border); margin-bottom: 20px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo {
+      width: 40px; height: 40px; border-radius: 10px; background: var(--accent);
+      color: #090d16; font-weight: 800; font-size: 20px;
+      display: flex; align-items: center; justify-content: center;
+    }
+    h1 { margin: 0; font-size: 19px; font-weight: 700; }
+    .sub { font-size: 12px; color: var(--muted); }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+      border-radius: 999px; font-size: 11px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--surface);
+    }
+    .pill.ok { border-color: rgba(16,185,129,.4); color: var(--green); background: rgba(16,185,129,.1); }
+    .pill.err { border-color: rgba(239,68,68,.4); color: var(--red); background: rgba(239,68,68,.1); }
+    .pill.warn { border-color: rgba(245,158,11,.4); color: var(--amber); background: rgba(245,158,11,.1); }
+    .pill.info { border-color: rgba(59,130,246,.4); color: var(--blue); background: rgba(59,130,246,.1); }
+
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 14px; padding: 18px;
+    }
+    .card-title { font-size: 14px; font-weight: 700; margin: 0 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .grid-top { display: grid; grid-template-columns: 1.25fr 1fr; gap: 16px; margin-bottom: 20px; }
+    .grid-main { display: grid; grid-template-columns: 1.6fr 1fr; gap: 20px; align-items: start; }
+    @media (max-width: 960px) { .grid-top, .grid-main { grid-template-columns: 1fr; } }
+
+    .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .form-grid .full { grid-column: 1 / -1; }
+    @media (max-width: 640px) { .form-grid { grid-template-columns: 1fr; } }
+    label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; font-weight: 600; }
+    input, select {
+      width: 100%; background: var(--bg); color: var(--fg); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 10px; font-size: 13px; outline: none;
+    }
+    input:focus, select:focus { border-color: var(--accent); }
+    .mono { font-family: var(--mono); }
+    .num { font-family: var(--sans); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    button {
+      cursor: pointer; border: 1px solid var(--border); border-radius: 9px;
+      padding: 8px 13px; font-size: 12.5px; font-weight: 600; color: var(--fg);
+      background: var(--surface-2); transition: .15s ease;
+    }
+    button:hover:not(:disabled) { border-color: #4b5563; background: #222d42; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #090d16; }
+    button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+    button.snap { background: #2563eb; border-color: #2563eb; color: #fff; }
+    button.snap:hover:not(:disabled) { background: #1d4ed8; }
+    button.slot-active { border-color: var(--accent); background: rgba(247,147,26,.14); color: var(--accent); }
+    button.sm { padding: 5px 9px; font-size: 11.5px; }
+
+    pre.json-box {
+      background: #060910; border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px; font-family: var(--mono); font-size: 11.5px; color: #d1d5db;
+      overflow: auto; max-height: 220px; margin: 0; white-space: pre-wrap; word-break: break-word;
+    }
+
+    .products { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    @media (max-width: 640px) { .products { grid-template-columns: 1fr; } }
+    .product {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+      padding: 15px; display: flex; flex-direction: column; justify-content: space-between; gap: 12px;
+    }
+    .product-cat { font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); font-weight: 700; }
+    .product-name { font-size: 15px; font-weight: 700; margin: 4px 0; }
+    .product-desc { font-size: 12px; color: var(--muted); }
+    .product-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+    .price { font-family: var(--sans); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; font-size: 15px; font-weight: 600; }
+
+    .cart-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 13px;
+    }
+    .qty-ctrl { display: inline-flex; align-items: center; gap: 6px; }
+    .total-row {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 16px; font-weight: 700; padding: 14px 0;
+    }
+    .checkout-actions { display: grid; grid-template-columns: 1fr; gap: 9px; }
+
+    /* Modals */
+    .backdrop {
+      position: fixed; inset: 0; background: rgba(3, 7, 18, 0.78); backdrop-filter: blur(4px);
+      display: none; align-items: center; justify-content: center; padding: 16px; z-index: 50;
+    }
+    .backdrop.open { display: flex; }
+    .modal {
+      width: 100%; max-width: 560px; max-height: 92vh; overflow-y: auto;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+      box-shadow: 0 24px 60px rgba(0,0,0,.6);
+    }
+    .modal.wide { max-width: 640px; }
+    .modal-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 14px 18px; border-bottom: 1px solid var(--border);
+    }
+    .modal-body { padding: 18px; }
+    .qr-wrap {
+      background: #fff; padding: 12px; border-radius: 12px; display: inline-flex;
+      align-items: center; justify-content: center;
+    }
+    .addr-box {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
+      padding: 10px 12px; font-family: var(--mono); font-size: 12px; word-break: break-all;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .snap-frame {
+      width: 100%; height: 640px; border: 0; border-radius: 10px; background: #090d16;
+    }
+    .alert {
+      border-radius: 10px; padding: 10px 12px; font-size: 12.5px; border: 1px solid var(--border);
+    }
+    .alert.ok { border-color: rgba(16,185,129,.4); background: rgba(16,185,129,.12); color: #a7f3d0; }
+    .alert.err { border-color: rgba(239,68,68,.4); background: rgba(239,68,68,.12); color: #fecaca; }
+    .alert.warn { border-color: rgba(245,158,11,.4); background: rgba(245,158,11,.12); color: #fde68a; }
+    .alert.info { border-color: rgba(59,130,246,.4); background: rgba(59,130,246,.12); color: #bfdbfe; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <div class="logo">₿</div>
+        <div>
+          <h1>SatoshiMart — Demo Storefront</h1>
+          <div class="sub">Integrasi API Merchant (<code class="mono">/v1/invoices</code>) &bull; Mode <strong>White-Label JSON</strong> &amp; <strong>Snap Checkout</strong></div>
+        </div>
+      </div>
+      <div class="btn-row">
+        <span id="connPill" class="pill warn">Belum diuji</span>
+        <a href="/dashboard" style="color:var(--accent);font-size:12.5px;text-decoration:none;font-weight:600;">Buka Merchant Dashboard &rarr;</a>
+      </div>
+    </header>
+
+    <!-- API Configuration & IP Allowlist Tester -->
+    <section class="grid-top">
+      <div class="card">
+        <div class="card-title">
+          <span>Konfigurasi API &amp; Preset IP Allowlist</span>
+          <div class="btn-row">
+            <button type="button" id="slotTestBtn" class="sm slot-active" onclick="selectSlot('test')">Slot A: Test (Tanpa IP)</button>
+            <button type="button" id="slotLiveBtn" class="sm" onclick="selectSlot('live')">Slot B: Live (Dengan IP)</button>
+          </div>
+        </div>
+        <div class="form-grid">
+          <div>
+            <label for="baseUrlInput">Gateway Base URL</label>
+            <input id="baseUrlInput" class="mono" placeholder="http://localhost:3000" />
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div>
+              <label>Settlement Currency</label>
+              <input value="BTC (Pure Bitcoin)" disabled />
+            </div>
+            <div>
+              <label for="scriptSelect">Script Type</label>
+              <select id="scriptSelect">
+                <option value="bip84">SegWit (BIP84)</option>
+                <option value="bip86">Taproot (BIP86)</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label for="apiKeyInput">X-API-Key (<code class="mono">pk_...</code>)</label>
+            <input id="apiKeyInput" class="mono" placeholder="pk_test_... atau pk_live_..." />
+          </div>
+          <div>
+            <label for="apiSecretInput">X-API-Secret (<code class="mono">sk_...</code>)</label>
+            <input id="apiSecretInput" class="mono" type="password" placeholder="sk_test_... atau sk_live_..." />
+          </div>
+          <div class="full btn-row" style="margin-top:4px;">
+            <button type="button" class="primary" onclick="testConnection()">Test Connection (GET /v1/balance)</button>
+            <button type="button" onclick="toggleSecretVisibility()">Lihat/Sembunyikan Secret</button>
+            <button type="button" onclick="clearSavedKeys()">Reset Slot</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>Hasil Test Koneksi &amp; Reaksi IP Allowlist</span>
+          <span id="testStatusBadge" class="pill">Idle</span>
+        </div>
+        <pre id="testOutput" class="json-box">Isi X-API-Key &amp; X-API-Secret pada Slot A (test tanpa IP allowlist) atau Slot B (live dengan IP allowlist), lalu klik "Test Connection (GET /v1/balance)".</pre>
+      </div>
+    </section>
+
+    <!-- Store Catalog & Cart -->
+    <section class="grid-main">
+      <div>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
+          <h2 style="margin:0;font-size:16px;">Katalog Produk Dummy</h2>
+          <span class="sub">Semua transaksi dibayar dengan Bitcoin Regtest</span>
+        </div>
+        <div id="productGrid" class="products"></div>
+      </div>
+
+      <div class="card" style="position:sticky;top:16px;">
+        <div class="card-title">
+          <span>Keranjang Belanja</span>
+          <button type="button" class="sm" onclick="clearCart()">Kosongkan</button>
+        </div>
+
+        <div id="cartItems"></div>
+
+        <div class="total-row">
+          <span>Total Tagihan</span>
+          <span id="cartTotal" class="num" style="color:var(--accent);">0</span>
+        </div>
+
+        <div style="margin-bottom:12px;">
+          <label for="buyerEmail">Email / Catatan Order (Metadata JSON)</label>
+          <input id="buyerEmail" value="buyer@satoshimart.test" />
+        </div>
+
+        <div id="checkoutError" class="alert err hidden" style="margin-bottom:10px;"></div>
+        <div id="orderReceipt" class="alert ok hidden" style="margin-bottom:10px;"></div>
+
+        <div class="checkout-actions">
+          <button type="button" class="primary" onclick="startCheckout('whitelabel')">
+            Bayar — White-Label (Pure JSON API)
+          </button>
+          <button type="button" class="snap" onclick="startCheckout('snap')">
+            Bayar — Snap Checkout (Modal Iframe / Popup)
+          </button>
+        </div>
+
+        <div style="margin-top:14px;">
+          <div class="card-title" style="margin-bottom:6px;">
+            <span style="font-size:12px;">Log API Terakhir (Request / Response JSON)</span>
+            <button type="button" class="sm" onclick="toggleApiLog()">Toggle</button>
+          </div>
+          <pre id="lastApiJson" class="json-box" style="max-height:170px;">Belum ada invoice dibuat.</pre>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- White-Label Custom Checkout Modal (100% built from POST /v1/invoices JSON) -->
+  <div id="wlBackdrop" class="backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <div style="font-weight:700;font-size:14px;">SatoshiMart Custom White-Label Payment</div>
+          <div class="sub">UI dibangun penuh di sisi toko dari JSON <code class="mono">POST /v1/invoices</code></div>
+        </div>
+        <button type="button" class="sm" onclick="closeWhiteLabel()">Tutup</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:14px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+          <span id="wlStatusPill" class="pill warn">PENDING</span>
+          <span class="sub">Sisa waktu: <strong id="wlTimer" class="num">--:--</strong></span>
+        </div>
+
+        <div style="text-align:center;">
+          <div id="wlBtcAmount" class="num" style="font-size:26px;font-weight:700;">0.00000000 BTC</div>
+          <div id="wlSatsSub" class="sub num">0 sats</div>
+        </div>
+
+        <div id="wlProgressBox" class="card hidden" style="background:var(--bg);padding:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;margin-bottom:6px;">
+            <span style="color:var(--muted);font-weight:600;">Progress Pembayaran Realtime</span>
+            <span id="wlProgressPct" class="num" style="font-weight:600;">0%</span>
+          </div>
+          <div style="height:8px;width:100%;border-radius:999px;background:#1f2937;overflow:hidden;margin-bottom:10px;">
+            <div id="wlProgressBar" style="height:100%;width:0%;background:var(--accent);transition:width .25s ease;"></div>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;font-size:11.5px;">
+            <div style="border:1px solid var(--border);border-radius:8px;padding:8px;">
+              <div style="color:var(--muted);font-size:10.5px;">Total Tagihan</div>
+              <div id="wlStatReqBtc" class="num" style="font-weight:600;">0 BTC</div>
+              <div id="wlStatReqSats" class="num" style="color:var(--muted);font-size:10.5px;">0 sats</div>
+            </div>
+            <div style="border:1px solid var(--border);border-radius:8px;padding:8px;">
+              <div style="color:var(--muted);font-size:10.5px;">Sudah Terbayar</div>
+              <div id="wlStatPaidBtc" class="num" style="font-weight:600;color:var(--green);">0 BTC</div>
+              <div id="wlStatPaidSats" class="num" style="color:var(--muted);font-size:10.5px;">0 sats</div>
+            </div>
+            <div id="wlStatThirdCard" style="border:1px solid rgba(245,158,11,.45);background:rgba(245,158,11,.08);border-radius:8px;padding:8px;">
+              <div id="wlStatThirdLabel" style="color:#fcd34d;font-size:10.5px;">Sisa Kekurangan</div>
+              <div id="wlStatThirdBtc" class="num" style="font-weight:600;color:#fcd34d;">0 BTC</div>
+              <div id="wlStatThirdSats" class="num" style="color:#fde68a;font-size:10.5px;">0 sats</div>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;align-items:center;gap:6px;">
+          <div id="wlQr" class="qr-wrap"></div>
+          <div id="wlQrHint" class="sub num hidden" style="color:#fcd34d;font-weight:600;"></div>
+        </div>
+
+        <div>
+          <label>Alamat Deposit Bitcoin (<span id="wlScriptLabel">BIP84</span>)</label>
+          <div class="addr-box">
+            <span id="wlAddress">-</span>
+            <button type="button" class="sm" onclick="copyText('wlAddress', this)">Copy</button>
+          </div>
+        </div>
+
+        <div id="wlBanner" class="alert info">
+          Menunggu pembayaran on-chain... (SSE real-time + polling <code class="mono">GET /v1/invoices/{id}</code>)
+        </div>
+
+        <div class="card" style="background:var(--bg);padding:12px;border-style:dashed;border-color:rgba(247,147,26,.45);">
+          <div style="font-size:12px;font-weight:700;color:var(--accent);margin-bottom:8px;">
+            Simulasi Pembayaran Regtest (Tanpa Wallet Eksternal)
+          </div>
+          <div class="btn-row">
+            <button type="button" class="sm" id="wlSimPartBtn" onclick="simulateRegtestPay(1, 'partial')">Bayar Sebagian 40% (Underpaid)</button>
+            <button type="button" class="sm" id="wlSim0Btn" onclick="simulateRegtestPay(0, 'remaining')">Kirim Sisa 0-conf (Mempool)</button>
+            <button type="button" class="sm primary" id="wlSim1Btn" onclick="simulateRegtestPay(1, 'remaining')">Bayar Sisa / Lunas &amp; Mine 1 Block</button>
+            <button type="button" class="sm" id="wlSimOverBtn" onclick="simulateRegtestPay(1, 'overpaid')">Bayar Lebih +25% (Overpaid)</button>
+          </div>
+        </div>
+
+        <div>
+          <div class="card-title" style="margin-bottom:6px;">
+            <span style="font-size:12px;">Raw White-Label JSON</span>
+            <button type="button" class="sm" onclick="document.getElementById('wlRawJson').classList.toggle('hidden')">Show/Hide JSON</button>
+          </div>
+          <pre id="wlRawJson" class="json-box"></pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Snap Checkout Modal (Midtrans-Snap Style Iframe + Popup) -->
+  <div id="snapBackdrop" class="backdrop">
+    <div class="modal wide">
+      <div class="modal-head">
+        <div>
+          <div style="font-weight:700;font-size:14px;">BTC Gateway Snap Checkout</div>
+          <div class="sub">Hosted checkout di-embed via iframe (<code class="mono">?embed=snap</code>) &bull; Mendengar <code class="mono">postMessage</code> + SSE</div>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="sm" onclick="openSnapPopup()">Buka Popup</button>
+          <button type="button" class="sm" onclick="openSnapNewTab()">Tab Baru</button>
+          <button type="button" class="sm" onclick="closeSnap()">Tutup</button>
+        </div>
+      </div>
+      <div class="modal-body" style="padding:12px;">
+        <div id="snapStatusBar" class="alert info" style="margin-bottom:10px;">
+          Menunggu konfirmasi pembayaran di Snap...
+        </div>
+        <iframe id="snapIframe" class="snap-frame" title="BTC Gateway Snap Checkout"></iframe>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ------------------------------------------------------------------
+    // 1. Minimal Self-Contained QR Code Generator (Byte Mode, ECC-L/M)
+    //    Supports Version 1..10 (up to 271 bytes) with zero CDN deps.
+    // ------------------------------------------------------------------
+    const QR = (() => {
+      const GF_EXP = new Array(512);
+      const GF_LOG = new Array(256);
+      let x = 1;
+      for (let i = 0; i < 255; i++) {
+        GF_EXP[i] = x;
+        GF_LOG[x] = i;
+        x <<= 1;
+        if (x & 0x100) x ^= 0x11d;
+      }
+      for (let i = 255; i < 512; i++) GF_EXP[i] = GF_EXP[i - 255];
+
+      function gfMul(a, b) {
+        if (a === 0 || b === 0) return 0;
+        return GF_EXP[GF_LOG[a] + GF_LOG[b]];
+      }
+      function rsGeneratorPoly(deg) {
+        let poly = [1];
+        for (let i = 0; i < deg; i++) {
+          const next = new Array(poly.length + 1).fill(0);
+          for (let j = 0; j < poly.length; j++) {
+            next[j] ^= poly[j];
+            next[j + 1] ^= gfMul(poly[j], GF_EXP[i]);
+          }
+          poly = next;
+        }
+        return poly;
+      }
+      function rsRemainder(data, ecCount) {
+        const gen = rsGeneratorPoly(ecCount);
+        const res = data.concat(new Array(ecCount).fill(0));
+        for (let i = 0; i < data.length; i++) {
+          const factor = res[i];
+          if (factor !== 0) {
+            for (let j = 0; j < gen.length; j++) {
+              res[i + j] ^= gfMul(gen[j], factor);
+            }
+          }
+        }
+        return res.slice(data.length);
+      }
+
+      // Version tables for ECC Level L (enough for clean local QR scanning up to 271 bytes)
+      // [version, totalCodewords, ecPerBlock, blocksGroup1, dataPerBlock1, blocksGroup2, dataPerBlock2, alignPos]
+      const VERSIONS_L = [
+        null,
+        [1, 26, 7, 1, 19, 0, 0, []],
+        [2, 44, 10, 1, 34, 0, 0, [6, 18]],
+        [3, 70, 15, 1, 55, 0, 0, [6, 22]],
+        [4, 100, 20, 1, 80, 0, 0, [6, 26]],
+        [5, 134, 26, 1, 108, 0, 0, [6, 30]],
+        [6, 172, 18, 2, 68, 0, 0, [6, 34]],
+        [7, 196, 20, 2, 78, 0, 0, [6, 22, 38]],
+        [8, 242, 24, 2, 97, 0, 0, [6, 24, 42]],
+        [9, 292, 30, 2, 116, 0, 0, [6, 26, 46]],
+        [10, 346, 18, 2, 68, 2, 69, [6, 28, 50]]
+      ];
+
+      function chooseVersion(byteLen) {
+        for (let v = 1; v < VERSIONS_L.length; v++) {
+          const [, , , b1, d1, b2, d2] = VERSIONS_L[v];
+          const capBytes = b1 * d1 + b2 * d2;
+          const overheadBits = 4 + (v <= 9 ? 8 : 16);
+          if (Math.ceil((overheadBits + byteLen * 8) / 8) <= capBytes) return v;
+        }
+        return 10;
+      }
+
+      function encodeBytes(text) {
+        const bytes = Array.from(new TextEncoder().encode(text));
+        const v = chooseVersion(bytes.length);
+        const [, , ecPerBlock, b1, d1, b2, d2, align] = VERSIONS_L[v];
+        const totalData = b1 * d1 + b2 * d2;
+        const bits = [];
+        const pushBits = (val, len) => {
+          for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1);
+        };
+        pushBits(0b0100, 4); // Byte mode
+        pushBits(bytes.length, v <= 9 ? 8 : 16);
+        for (const b of bytes) pushBits(b, 8);
+        const maxBits = totalData * 8;
+        for (let i = 0; i < 4 && bits.length < maxBits; i++) bits.push(0);
+        while (bits.length % 8 !== 0) bits.push(0);
+        const pads = [0xec, 0x11];
+        let p = 0;
+        while (bits.length < maxBits) {
+          pushBits(pads[p++ % 2], 8);
+        }
+        const codewords = [];
+        for (let i = 0; i < bits.length; i += 8) {
+          let byte = 0;
+          for (let j = 0; j < 8; j++) byte = (byte << 1) | bits[i + j];
+          codewords.push(byte);
+        }
+
+        const blocks = [];
+        const ecs = [];
+        let offset = 0;
+        for (let i = 0; i < b1; i++) {
+          const blk = codewords.slice(offset, offset + d1);
+          offset += d1;
+          blocks.push(blk);
+          ecs.push(rsRemainder(blk, ecPerBlock));
+        }
+        for (let i = 0; i < b2; i++) {
+          const blk = codewords.slice(offset, offset + d2);
+          offset += d2;
+          blocks.push(blk);
+          ecs.push(rsRemainder(blk, ecPerBlock));
+        }
+
+        const finalBytes = [];
+        const maxDataLen = Math.max(d1, d2);
+        for (let i = 0; i < maxDataLen; i++) {
+          for (const blk of blocks) if (i < blk.length) finalBytes.push(blk[i]);
+        }
+        for (let i = 0; i < ecPerBlock; i++) {
+          for (const ec of ecs) finalBytes.push(ec[i]);
+        }
+        return { v, align, finalBytes };
+      }
+
+      function buildMatrix(text) {
+        const { v, align, finalBytes } = encodeBytes(text);
+        const size = v * 4 + 17;
+        const m = Array.from({ length: size }, () => new Array(size).fill(null));
+        const reserved = Array.from({ length: size }, () => new Array(size).fill(false));
+
+        const setMod = (r, c, val, isRes = true) => {
+          if (r < 0 || c < 0 || r >= size || c >= size) return;
+          m[r][c] = val ? 1 : 0;
+          if (isRes) reserved[r][c] = true;
+        };
+
+        const placeFinder = (r0, c0) => {
+          for (let r = -1; r <= 7; r++) {
+            for (let c = -1; c <= 7; c++) {
+              const rr = r0 + r, cc = c0 + c;
+              if (rr < 0 || cc < 0 || rr >= size || cc >= size) continue;
+              const inOuter = r >= 0 && r <= 6 && c >= 0 && c <= 6;
+              const onBorder = r === 0 || r === 6 || c === 0 || c === 6;
+              const inInner = r >= 2 && r <= 4 && c >= 2 && c <= 4;
+              setMod(rr, cc, inOuter && (onBorder || inInner), true);
+            }
+          }
+        };
+        placeFinder(0, 0);
+        placeFinder(0, size - 7);
+        placeFinder(size - 7, 0);
+
+        // Alignment patterns
+        for (const r0 of align) {
+          for (const c0 of align) {
+            if (reserved[r0][c0]) continue;
+            for (let r = -2; r <= 2; r++) {
+              for (let c = -2; c <= 2; c++) {
+                const on = Math.abs(r) === 2 || Math.abs(c) === 2 || (r === 0 && c === 0);
+                setMod(r0 + r, c0 + c, on, true);
+              }
+            }
+          }
+        }
+
+        // Timing patterns
+        for (let i = 8; i < size - 8; i++) {
+          if (!reserved[6][i]) setMod(6, i, i % 2 === 0, true);
+          if (!reserved[i][6]) setMod(i, 6, i % 2 === 0, true);
+        }
+
+        // Dark module & reserve format info areas
+        setMod(size - 8, 8, 1, true);
+        for (let i = 0; i < 9; i++) {
+          if (!reserved[8][i]) reserved[8][i] = true;
+          if (!reserved[i][8]) reserved[i][8] = true;
+        }
+        for (let i = 0; i < 8; i++) {
+          if (!reserved[8][size - 1 - i]) reserved[8][size - 1 - i] = true;
+          if (!reserved[size - 1 - i][8]) reserved[size - 1 - i][8] = true;
+        }
+        if (v >= 7) {
+          for (let i = 0; i < 6; i++) {
+            for (let j = 0; j < 3; j++) {
+              reserved[i][size - 11 + j] = true;
+              reserved[size - 11 + j][i] = true;
+            }
+          }
+        }
+
+        // Place data bits (mask 0: (r + c) % 2 === 0)
+        const bitStream = [];
+        for (const b of finalBytes) {
+          for (let i = 7; i >= 0; i--) bitStream.push((b >> i) & 1);
+        }
+        let bitIdx = 0;
+        let up = true;
+        for (let col = size - 1; col > 0; col -= 2) {
+          if (col === 6) col--;
+          for (let rowStep = 0; rowStep < size; rowStep++) {
+            const r = up ? size - 1 - rowStep : rowStep;
+            for (let dc = 0; dc < 2; dc++) {
+              const c = col - dc;
+              if (reserved[r][c]) continue;
+              const bit = bitIdx < bitStream.length ? bitStream[bitIdx++] : 0;
+              m[r][c] = bit ^ (((r + c) % 2 === 0) ? 1 : 0);
+            }
+          }
+          up = !up;
+        }
+
+        // Format info for ECC Level L (01) + Mask 0 (000) -> 5-bit data 01000 -> BCH(15,5) + mask 101010000010010 = 0x77c4
+        const formatBits = 0x77c4;
+        for (let i = 0; i < 15; i++) {
+          const bit = (formatBits >> i) & 1;
+          if (i < 6) m[i][8] = bit;
+          else if (i < 8) m[i + 1][8] = bit;
+          else m[size - 15 + i][8] = bit;
+
+          if (i < 8) m[8][size - 1 - i] = bit;
+          else if (i < 9) m[8][15 - i] = bit;
+          else m[8][14 - i] = bit;
+        }
+
+        // Version info if v >= 7
+        const VERSION_INFO = {
+          7: 0x07c94, 8: 0x085bc, 9: 0x09a99, 10: 0x0a4d3
+        };
+        if (v >= 7 && VERSION_INFO[v]) {
+          const vi = VERSION_INFO[v];
+          for (let i = 0; i < 18; i++) {
+            const bit = (vi >> i) & 1;
+            const r = Math.floor(i / 3);
+            const c = size - 11 + (i % 3);
+            m[r][c] = bit;
+            m[c][r] = bit;
+          }
+        }
+        return m;
+      }
+
+      function toSVG(text, px = 210) {
+        const m = buildMatrix(text);
+        const n = m.length;
+        const quiet = 3;
+        const total = n + quiet * 2;
+        let paths = '';
+        for (let r = 0; r < n; r++) {
+          for (let c = 0; c < n; c++) {
+            if (m[r][c] === 1) {
+              paths += `M${c + quiet},${r + quiet}h1v1h-1z`;
+            }
+          }
+        }
+        return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="${px}" height="${px}" shape-rendering="crispEdges"><rect width="${total}" height="${total}" fill="#ffffff"/><path d="${paths}" fill="#090d16"/></svg>`;
+      }
+
+      return { buildMatrix, toSVG };
+    })();
+
+    // ------------------------------------------------------------------
+    // 2. Demo Store Data & State
+    // ------------------------------------------------------------------
+    const PRODUCTS = [
+      { id: 'prod-hw', category: 'Hardware Wallet', name: 'ColdCard Q Air-Gapped Signer', desc: 'PSBT & BIP84/BIP86 air-gapped Bitcoin hardware wallet.', priceBtc: 0.0025 },
+      { id: 'prod-kb', category: 'Gear', name: 'Keychron Q1 Pro Mechanical 75%', desc: 'Aluminum CNC wireless mechanical keyboard untuk developer.', priceBtc: 0.0016 },
+      { id: 'prod-hoodie', category: 'Apparel', name: 'Satoshi Genesis Heavyweight Hoodie', desc: 'Cotton fleece 420gsm edisi terbatas block #0.', priceBtc: 0.00045 },
+      { id: 'prod-vps', category: 'Cloud Infra', name: 'Sovereign Node VPS (1 Tahun)', desc: 'Dedicated NVMe node siap full-node Bitcoin + Electrum.', priceBtc: 0.0012 },
+      { id: 'prod-coffee', category: 'Artisan', name: 'Gayo Arabica Specialty Beans 500g', desc: 'Single-origin Aceh roast segar untuk sesi coding malam.', priceBtc: 0.00015 },
+      { id: 'prod-voucher', category: 'Digital', name: 'SatoshiMart Store Gift Voucher', desc: 'Kode voucher digital instan setelah konfirmasi on-chain.', priceBtc: 0.00033 }
+    ];
+
+    const STORAGE_KEY = 'satoshimart_gw_config_v1';
+    let currentSlot = 'test';
+    let slots = {
+      test: { pk: '', sk: '' },
+      live: { pk: '', sk: '' }
+    };
+    let cart = { 'prod-coffee': 1, 'prod-voucher': 1 };
+    let activeInvoice = null;
+    let activeEventSource = null;
+    let activePollTimer = null;
+    let activeCountdownTimer = null;
+
+    function getDefaultBaseUrl() {
+      if ((window.location.protocol === 'http:' || window.location.protocol === 'https:') && window.location.port !== '5500') {
+        return window.location.origin;
+      }
+      return 'http://localhost:3000';
+    }
+
+    function loadConfig() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed.slots) slots = parsed.slots;
+          if (parsed.currentSlot) currentSlot = parsed.currentSlot;
+          if (parsed.baseUrl) document.getElementById('baseUrlInput').value = parsed.baseUrl;
+        }
+      } catch {}
+      const baseEl = document.getElementById('baseUrlInput');
+      if (!baseEl.value.trim()) baseEl.value = getDefaultBaseUrl();
+      applySlotToInputs();
+    }
+
+    function saveConfig() {
+      slots[currentSlot] = {
+        pk: document.getElementById('apiKeyInput').value.trim(),
+        sk: document.getElementById('apiSecretInput').value.trim()
+      };
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({
+          baseUrl: getBaseUrl(),
+          currentSlot,
+          slots
+        }));
+      } catch {}
+    }
+
+    function selectSlot(slot) {
+      saveConfig();
+      currentSlot = slot;
+      applySlotToInputs();
+      saveConfig();
+    }
+
+    function applySlotToInputs() {
+      document.getElementById('apiKeyInput').value = slots[currentSlot]?.pk || '';
+      document.getElementById('apiSecretInput').value = slots[currentSlot]?.sk || '';
+      document.getElementById('slotTestBtn').classList.toggle('slot-active', currentSlot === 'test');
+      document.getElementById('slotLiveBtn').classList.toggle('slot-active', currentSlot === 'live');
+    }
+
+    function clearSavedKeys() {
+      slots[currentSlot] = { pk: '', sk: '' };
+      applySlotToInputs();
+      saveConfig();
+    }
+
+    function toggleSecretVisibility() {
+      const el = document.getElementById('apiSecretInput');
+      el.type = el.type === 'password' ? 'text' : 'password';
+    }
+
+    function getBaseUrl() {
+      return (document.getElementById('baseUrlInput').value || getDefaultBaseUrl()).trim().replace(/\/+$/, '');
+    }
+
+    function getHeaders(withIdem = false) {
+      saveConfig();
+      const pk = document.getElementById('apiKeyInput').value.trim();
+      const sk = document.getElementById('apiSecretInput').value.trim();
+      const hdrs = {
+        'Content-Type': 'application/json',
+        'X-API-Key': pk,
+        'X-API-Secret': sk
+      };
+      if (withIdem) {
+        hdrs['Idempotency-Key'] = 'demo-' + Date.now() + '-' + Math.random().toString(16).slice(2, 8);
+      }
+      return hdrs;
+    }
+
+    function formatBtc(amount) {
+      return Number(amount).toFixed(8) + ' BTC';
+    }
+
+    function formatSatsFromBtc(amount) {
+      return Math.round(Number(amount) * 100000000).toLocaleString('en-US') + ' sats';
+    }
+
+    function renderCatalog() {
+      const grid = document.getElementById('productGrid');
+      grid.innerHTML = PRODUCTS.map((p) => `
+        <div class="product">
+          <div>
+            <div class="product-cat">${p.category}</div>
+            <div class="product-name">${p.name}</div>
+            <div class="product-desc">${p.desc}</div>
+          </div>
+          <div class="product-foot">
+            <div>
+              <div class="price">${formatBtc(p.priceBtc)}</div>
+              <div class="sub num">${formatSatsFromBtc(p.priceBtc)}</div>
+            </div>
+            <button type="button" class="sm primary" onclick="addToCart('${p.id}')">+ Tambah</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function addToCart(id) {
+      cart[id] = (cart[id] || 0) + 1;
+      renderCart();
+    }
+
+    function updateQty(id, delta) {
+      const next = (cart[id] || 0) + delta;
+      if (next <= 0) delete cart[id];
+      else cart[id] = next;
+      renderCart();
+    }
+
+    function clearCart() {
+      cart = {};
+      renderCart();
+    }
+
+    function computeCartTotal() {
+      let totalSats = 0;
+      const items = [];
+      for (const p of PRODUCTS) {
+        const qty = cart[p.id] || 0;
+        if (qty > 0) {
+          const unitSats = Math.round(p.priceBtc * 100000000);
+          const lineSats = unitSats * qty;
+          totalSats += lineSats;
+          items.push({ id: p.id, name: p.name, qty, unit_btc: p.priceBtc.toFixed(8), line_btc: (lineSats / 100000000).toFixed(8) });
+        }
+      }
+      const totalBtc = (totalSats / 100000000).toFixed(8);
+      return { totalSats, totalBtc, items };
+    }
+
+    function renderCart() {
+      const { totalSats, totalBtc, items } = computeCartTotal();
+      const box = document.getElementById('cartItems');
+      if (items.length === 0) {
+        box.innerHTML = '<div class="sub" style="padding:12px 0;">Keranjang masih kosong. Pilih produk di sebelah kiri.</div>';
+      } else {
+        box.innerHTML = items.map((it) => `
+          <div class="cart-item">
+            <div>
+              <div style="font-weight:600;">${it.name}</div>
+              <div class="sub num">${it.unit_btc} BTC &times; ${it.qty}</div>
+            </div>
+            <div class="qty-ctrl">
+              <button type="button" class="sm" onclick="updateQty('${it.id}', -1)">-</button>
+              <span class="num" style="min-width:18px;text-align:center;">${it.qty}</span>
+              <button type="button" class="sm" onclick="updateQty('${it.id}', 1)">+</button>
+            </div>
+          </div>
+        `).join('');
+      }
+      document.getElementById('cartTotal').textContent = `${totalBtc} BTC (${totalSats.toLocaleString('en-US')} sats)`;
+    }
+
+    async function testConnection() {
+      const badge = document.getElementById('testStatusBadge');
+      const pill = document.getElementById('connPill');
+      const out = document.getElementById('testOutput');
+      badge.className = 'pill info';
+      badge.textContent = 'Testing...';
+
+      try {
+        const res = await fetch(`${getBaseUrl()}/v1/balance`, { headers: getHeaders(false) });
+        const text = await res.text();
+        let pretty = text;
+        try { pretty = JSON.stringify(JSON.parse(text), null, 2); } catch {}
+        out.textContent = `HTTP ${res.status} (${currentSlot.toUpperCase()} slot)\n\n${pretty}`;
+
+        if (res.ok) {
+          badge.className = 'pill ok';
+          badge.textContent = `HTTP ${res.status} OK`;
+          pill.className = 'pill ok';
+          pill.textContent = `Terhubung (${currentSlot.toUpperCase()})`;
+        } else {
+          badge.className = 'pill err';
+          badge.textContent = `HTTP ${res.status} Blocked`;
+          pill.className = 'pill err';
+          pill.textContent = `Ditolak (HTTP ${res.status})`;
+        }
+      } catch (err) {
+        badge.className = 'pill err';
+        badge.textContent = 'Network Error';
+        out.textContent = `Fetch error: ${err.message}\n\nPastikan Base URL benar dan server berjalan.`;
+      }
+    }
+
+    function toggleApiLog() {
+      document.getElementById('lastApiJson').classList.toggle('hidden');
+    }
+
+    function stopWatchers() {
+      if (activeEventSource) { activeEventSource.close(); activeEventSource = null; }
+      if (activePollTimer) { clearInterval(activePollTimer); activePollTimer = null; }
+      if (activeCountdownTimer) { clearInterval(activeCountdownTimer); activeCountdownTimer = null; }
+    }
+
+    async function startCheckout(mode) {
+      const errBox = document.getElementById('checkoutError');
+      const receiptBox = document.getElementById('orderReceipt');
+      errBox.classList.add('hidden');
+      receiptBox.classList.add('hidden');
+
+      const pk = document.getElementById('apiKeyInput').value.trim();
+      const sk = document.getElementById('apiSecretInput').value.trim();
+      if (!pk || !sk) {
+        errBox.textContent = 'Isi X-API-Key (pk_...) dan X-API-Secret (sk_...) terlebih dahulu.';
+        errBox.classList.remove('hidden');
+        return;
+      }
+
+      const { totalSats, totalBtc, items } = computeCartTotal();
+      if (items.length === 0 || totalSats <= 0) {
+        errBox.textContent = 'Tambahkan minimal 1 produk ke keranjang sebelum checkout.';
+        errBox.classList.remove('hidden');
+        return;
+      }
+
+      const scriptType = document.getElementById('scriptSelect').value;
+      const buyerEmail = document.getElementById('buyerEmail').value.trim() || 'buyer@satoshimart.test';
+      const externalId = `ORD-${Date.now()}`;
+      const payload = {
+        external_id: externalId,
+        amount: totalBtc,
+        description: `SatoshiMart (${items.map((i) => `${i.qty}x ${i.name}`).join(', ')})`.slice(0, 140),
+        script_type: scriptType,
+        success_url: window.location.href.split('#')[0],
+        cancel_url: window.location.href.split('#')[0],
+        metadata: {
+          store: 'SatoshiMart',
+          checkout_mode: mode,
+          buyer_email: buyerEmail,
+          items
+        }
+      };
+
+      const logBox = document.getElementById('lastApiJson');
+      try {
+        const res = await fetch(`${getBaseUrl()}/v1/invoices`, {
+          method: 'POST',
+          headers: getHeaders(true),
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        logBox.textContent = `POST /v1/invoices -> HTTP ${res.status}\nRequest:\n${JSON.stringify(payload, null, 2)}\n\nResponse:\n${JSON.stringify(data, null, 2)}`;
+
+        if (!res.ok) {
+          const msg = data?.error?.message || JSON.stringify(data);
+          errBox.textContent = `Gagal membuat invoice (HTTP ${res.status} - ${data?.error?.code || 'error'}): ${msg}`;
+          errBox.classList.remove('hidden');
+          return;
+        }
+
+        activeInvoice = data;
+        if (mode === 'whitelabel') {
+          openWhiteLabel(data);
+        } else {
+          openSnap(data);
+        }
+      } catch (err) {
+        errBox.textContent = `Network error saat memanggil POST /v1/invoices: ${err.message}`;
+        errBox.classList.remove('hidden');
+      }
+    }
+
+    function openWhiteLabel(inv) {
+      stopWatchers();
+      updateWhiteLabelUI(inv);
+      document.getElementById('wlBackdrop').classList.add('open');
+      startInvoiceWatchers(inv.id, (latest) => {
+        activeInvoice = latest;
+        updateWhiteLabelUI(latest);
+      });
+    }
+
+    function satsToBtcStr(sats) {
+      return (Math.max(0, Math.trunc(Number(sats || 0))) / 100000000).toFixed(8);
+    }
+
+    function computeInvoiceBreakdown(inv) {
+      const reqSats = Number(inv.required_sats || 0);
+      const recSats = Number(inv.received_sats || 0);
+      const confSats = Number(inv.confirmed_sats || 0);
+      const remSats = inv.remaining_sats != null ? Number(inv.remaining_sats) : Math.max(0, reqSats - recSats);
+      const overSats = inv.overpaid_sats != null ? Number(inv.overpaid_sats) : Math.max(0, recSats - reqSats);
+      return {
+        reqSats,
+        recSats,
+        confSats,
+        remSats,
+        overSats,
+        reqBtc: inv.btc_amount || satsToBtcStr(reqSats),
+        recBtc: inv.received_btc || satsToBtcStr(recSats),
+        remBtc: inv.remaining_btc || satsToBtcStr(remSats),
+        overBtc: inv.overpaid_btc || satsToBtcStr(overSats)
+      };
+    }
+
+    function updateWhiteLabelUI(inv) {
+      const status = String(inv.status || 'pending').toUpperCase();
+      const pill = document.getElementById('wlStatusPill');
+      pill.textContent = status;
+      pill.className = 'pill ' + (
+        status === 'CONFIRMED' ? 'ok' :
+        status === 'OVERPAID' || status === 'UNDERPAID' ? 'warn' :
+        status === 'EXPIRED' ? 'err' :
+        status === 'DETECTED' || status === 'CONFIRMING' ? 'info' : 'warn'
+      );
+
+      const b = computeInvoiceBreakdown(inv);
+      const pct = b.reqSats > 0 ? Math.min(100, Math.round((b.recSats / b.reqSats) * 100)) : 0;
+      const isPartial = b.recSats > 0 && b.remSats > 0;
+
+      document.getElementById('wlBtcAmount').textContent = `${b.reqBtc} BTC`;
+      document.getElementById('wlSatsSub').textContent =
+        `${b.reqSats.toLocaleString('en-US')} sats • Pure BTC`;
+      document.getElementById('wlScriptLabel').textContent = String(inv.script_type || 'bip84').toUpperCase();
+
+      const progressBox = document.getElementById('wlProgressBox');
+      if (b.recSats > 0) {
+        progressBox.classList.remove('hidden');
+        document.getElementById('wlProgressPct').textContent = `${pct}%`;
+        const bar = document.getElementById('wlProgressBar');
+        bar.style.width = `${pct}%`;
+        bar.style.background = b.overSats > 0 ? '#f59e0b' : b.remSats === 0 ? '#10b981' : '#f7931a';
+
+        document.getElementById('wlStatReqBtc').textContent = `${b.reqBtc} BTC`;
+        document.getElementById('wlStatReqSats').textContent = `${b.reqSats.toLocaleString('en-US')} sats`;
+        document.getElementById('wlStatPaidBtc').textContent = `${b.recBtc} BTC`;
+        document.getElementById('wlStatPaidSats').textContent = `${b.recSats.toLocaleString('en-US')} sats`;
+
+        const thirdLabel = document.getElementById('wlStatThirdLabel');
+        const thirdBtc = document.getElementById('wlStatThirdBtc');
+        const thirdSats = document.getElementById('wlStatThirdSats');
+        if (b.overSats > 0) {
+          thirdLabel.textContent = 'Kelebihan Bayar';
+          thirdBtc.textContent = `+${b.overBtc} BTC`;
+          thirdSats.textContent = `+${b.overSats.toLocaleString('en-US')} sats`;
+        } else {
+          thirdLabel.textContent = 'Sisa Kekurangan';
+          thirdBtc.textContent = `${b.remBtc} BTC`;
+          thirdSats.textContent = `${b.remSats.toLocaleString('en-US')} sats`;
+        }
+      } else {
+        progressBox.classList.add('hidden');
+      }
+
+      const addr = inv.btc_address || inv.deposit_address || '-';
+      document.getElementById('wlAddress').textContent = addr;
+      const qrAmt = isPartial ? b.remBtc : b.reqBtc;
+      const uri = `bitcoin:${addr}?amount=${qrAmt}`;
+      document.getElementById('wlQr').innerHTML = QR.toSVG(uri, 200);
+
+      const qrHint = document.getElementById('wlQrHint');
+      if (isPartial && status !== 'EXPIRED') {
+        qrHint.textContent = `QR untuk sisa pembayaran: ${b.remBtc} BTC (${b.remSats.toLocaleString('en-US')} sats)`;
+        qrHint.classList.remove('hidden');
+      } else {
+        qrHint.classList.add('hidden');
+      }
+
+      document.getElementById('wlRawJson').textContent = JSON.stringify(inv, null, 2);
+
+      const banner = document.getElementById('wlBanner');
+      if (status === 'OVERPAID') {
+        banner.className = 'alert warn';
+        banner.textContent = `Pembayaran terkonfirmasi (OVERPAID)! Terbayar ${b.recBtc} BTC (${b.recSats.toLocaleString('en-US')} sats) — kelebihan +${b.overBtc} BTC (+${b.overSats.toLocaleString('en-US')} sats).`;
+        showOrderReceipt(inv);
+      } else if (status === 'CONFIRMED') {
+        banner.className = 'alert ok';
+        banner.textContent = `Pembayaran terkonfirmasi on-chain! Invoice ${inv.id} lunas (${b.recBtc} BTC).`;
+        showOrderReceipt(inv);
+      } else if (status === 'UNDERPAID') {
+        banner.className = 'alert warn';
+        banner.textContent = `Pembayaran sebagian (UNDERPAID): sudah terbayar ${b.recBtc} BTC (${b.recSats.toLocaleString('en-US')} sats). Sisa kekurangan: ${b.remBtc} BTC (${b.remSats.toLocaleString('en-US')} sats) — kirim ke alamat di atas.`;
+      } else if (status === 'DETECTED' || status === 'CONFIRMING') {
+        if (b.overSats > 0) {
+          banner.className = 'alert warn';
+          banner.textContent = `Terdeteksi OVERPAID ${b.recBtc} BTC (${b.recSats.toLocaleString('en-US')} sats), kelebihan +${b.overBtc} BTC (+${b.overSats.toLocaleString('en-US')} sats). Menunggu konfirmasi block...`;
+        } else if (isPartial) {
+          banner.className = 'alert warn';
+          banner.textContent = `Pembayaran sebagian terdeteksi: sudah terbayar ${b.recBtc} BTC (${b.recSats.toLocaleString('en-US')} sats). Sisa kekurangan: ${b.remBtc} BTC (${b.remSats.toLocaleString('en-US')} sats).`;
+        } else {
+          banner.className = 'alert info';
+          banner.textContent = `Transaksi Bitcoin terdeteksi (${b.recSats.toLocaleString('en-US')} sats). Menunggu konfirmasi block...`;
+        }
+      } else if (status === 'EXPIRED') {
+        banner.className = 'alert err';
+        banner.textContent = 'Invoice kedaluwarsa. Buat invoice baru dari keranjang.';
+      } else {
+        banner.className = 'alert info';
+        banner.textContent = 'Menunggu pembayaran on-chain... (SSE real-time + polling GET /v1/invoices/{id})';
+      }
+
+      if (activeCountdownTimer) clearInterval(activeCountdownTimer);
+      const tick = () => {
+        if (!inv.expires_at) return;
+        const diff = Math.max(0, Math.floor((new Date(inv.expires_at).getTime() - Date.now()) / 1000));
+        const m = String(Math.floor(diff / 60)).padStart(2, '0');
+        const s = String(diff % 60).padStart(2, '0');
+        document.getElementById('wlTimer').textContent = `${m}:${s}`;
+      };
+      tick();
+      activeCountdownTimer = setInterval(tick, 1000);
+    }
+
+    function closeWhiteLabel() {
+      stopWatchers();
+      document.getElementById('wlBackdrop').classList.remove('open');
+    }
+
+    function applySnapStatusBanner(bar, invOrData) {
+      const b = computeInvoiceBreakdown(invOrData);
+      const st = String(invOrData.status || '').toLowerCase();
+      if (st === 'overpaid') {
+        bar.className = 'alert warn';
+        bar.textContent = `Snap TERKONFIRMASI (OVERPAID): terbayar ${b.recBtc} BTC (${b.recSats.toLocaleString('en-US')} sats), kelebihan +${b.overBtc} BTC (+${b.overSats.toLocaleString('en-US')} sats).`;
+        showOrderReceipt(invOrData);
+      } else if (st === 'confirmed') {
+        bar.className = 'alert ok';
+        bar.textContent = `Pembayaran Snap TERKONFIRMASI! Invoice ${invOrData.invoice_id || invOrData.id} (${b.confSats || b.reqSats} sats).`;
+        showOrderReceipt(invOrData);
+      } else if (st === 'underpaid') {
+        bar.className = 'alert warn';
+        bar.textContent = `Snap UNDERPAID: terbayar ${b.recBtc} BTC (${b.recSats.toLocaleString('en-US')} sats) — sisa kekurangan ${b.remBtc} BTC (${b.remSats.toLocaleString('en-US')} sats).`;
+      } else if (st === 'detected' || st === 'confirming') {
+        if (b.overSats > 0) {
+          bar.className = 'alert warn';
+          bar.textContent = `Snap mendeteksi OVERPAID (+${b.overBtc} BTC / +${b.overSats.toLocaleString('en-US')} sats), menunggu konfirmasi block...`;
+        } else if (b.remSats > 0) {
+          bar.className = 'alert warn';
+          bar.textContent = `Snap mendeteksi pembayaran sebagian: terbayar ${b.recBtc} BTC, sisa ${b.remBtc} BTC (${b.remSats.toLocaleString('en-US')} sats).`;
+        } else {
+          bar.className = 'alert info';
+          bar.textContent = `Transaksi terdeteksi (${b.recSats.toLocaleString('en-US')} sats), menunggu konfirmasi block...`;
+        }
+      }
+    }
+
+    function openSnap(inv) {
+      stopWatchers();
+      const url = `${getBaseUrl()}/checkout/${inv.id}?embed=snap`;
+      document.getElementById('snapIframe').src = url;
+      const bar = document.getElementById('snapStatusBar');
+      bar.className = 'alert info';
+      bar.textContent = `Snap aktif untuk ${inv.id} (${inv.btc_amount} BTC). Menunggu pembayaran...`;
+      document.getElementById('snapBackdrop').classList.add('open');
+
+      startInvoiceWatchers(inv.id, (latest) => {
+        activeInvoice = latest;
+        applySnapStatusBanner(bar, latest);
+      });
+    }
+
+    function openSnapPopup() {
+      if (!activeInvoice) return;
+      window.open(`${getBaseUrl()}/checkout/${activeInvoice.id}?embed=snap`, 'btcGatewaySnap', 'width=520,height=740,noopener');
+    }
+
+    function openSnapNewTab() {
+      if (!activeInvoice) return;
+      window.open(`${getBaseUrl()}/checkout/${activeInvoice.id}`, '_blank', 'noopener');
+    }
+
+    function closeSnap() {
+      stopWatchers();
+      document.getElementById('snapIframe').src = 'about:blank';
+      document.getElementById('snapBackdrop').classList.remove('open');
+    }
+
+    function startInvoiceWatchers(invoiceId, onUpdate) {
+      try {
+        activeEventSource = new EventSource(`${getBaseUrl()}/api/v1/checkout/${invoiceId}/events`);
+        activeEventSource.addEventListener('invoice.updated', (evt) => {
+          try {
+            const parsed = JSON.parse(evt.data);
+            if (parsed?.data && activeInvoice && parsed.data.invoice_id === invoiceId) {
+              const merged = {
+                ...activeInvoice,
+                status: parsed.data.status || activeInvoice.status,
+                required_sats: parsed.data.required_sats ?? activeInvoice.required_sats,
+                received_sats: parsed.data.received_sats ?? activeInvoice.received_sats,
+                confirmed_sats: parsed.data.confirmed_sats ?? activeInvoice.confirmed_sats,
+                remaining_sats: parsed.data.remaining_sats ?? activeInvoice.remaining_sats,
+                overpaid_sats: parsed.data.overpaid_sats ?? activeInvoice.overpaid_sats,
+                received_btc: parsed.data.received_btc ?? activeInvoice.received_btc,
+                remaining_btc: parsed.data.remaining_btc ?? activeInvoice.remaining_btc,
+                overpaid_btc: parsed.data.overpaid_btc ?? activeInvoice.overpaid_btc
+              };
+              onUpdate(merged);
+            }
+          } catch {}
+          void fetchLatestInvoice(invoiceId, onUpdate);
+        });
+      } catch {}
+
+      activePollTimer = setInterval(() => {
+        void fetchLatestInvoice(invoiceId, onUpdate);
+      }, 3500);
+    }
+
+    async function fetchLatestInvoice(invoiceId, onUpdate) {
+      try {
+        const res = await fetch(`${getBaseUrl()}/v1/invoices/${invoiceId}`, { headers: getHeaders(false) });
+        if (!res.ok) return;
+        const data = await res.json();
+        document.getElementById('lastApiJson').textContent = `GET /v1/invoices/${invoiceId} -> HTTP ${res.status}\n\n${JSON.stringify(data, null, 2)}`;
+        onUpdate(data);
+      } catch {}
+    }
+
+    async function simulateRegtestPay(mineBlocks, mode = 'remaining') {
+      if (!activeInvoice) return;
+      const btns = ['wlSimPartBtn', 'wlSim0Btn', 'wlSim1Btn', 'wlSimOverBtn']
+        .map((id) => document.getElementById(id))
+        .filter(Boolean);
+      btns.forEach((b) => { b.disabled = true; });
+      try {
+        const br = computeInvoiceBreakdown(activeInvoice);
+        const baseTarget = br.remSats > 0 ? br.remSats : br.reqSats;
+        let sendSats = baseTarget;
+        if (mode === 'partial') {
+          sendSats = Math.max(1000, Math.floor(baseTarget * 0.4));
+        } else if (mode === 'overpaid') {
+          sendSats = baseTarget + Math.max(1000, Math.round(br.reqSats * 0.25));
+        }
+        const addr = activeInvoice.btc_address || activeInvoice.deposit_address;
+        await fetch(`${getBaseUrl()}/api/v1/regtest/faucet`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            address: addr,
+            amount_btc: satsToBtcStr(sendSats),
+            mine_blocks: mineBlocks
+          })
+        });
+        await fetchLatestInvoice(activeInvoice.id, (latest) => {
+          activeInvoice = latest;
+          updateWhiteLabelUI(latest);
+        });
+      } finally {
+        btns.forEach((b) => { b.disabled = false; });
+      }
+    }
+
+    function showOrderReceipt(inv) {
+      const box = document.getElementById('orderReceipt');
+      const b = computeInvoiceBreakdown(inv);
+      const id = inv.id || inv.invoice_id || '-';
+      if (String(inv.status).toLowerCase() === 'overpaid') {
+        box.className = 'alert warn';
+        box.innerHTML = `<strong>Order Lunas (OVERPAID)!</strong> Invoice <code class="mono">${id}</code> — terbayar ${b.recBtc} BTC (kelebihan <strong>+${b.overBtc} BTC</strong> / +${b.overSats.toLocaleString('en-US')} sats).`;
+      } else {
+        box.className = 'alert ok';
+        box.innerHTML = `<strong>Order Lunas!</strong> Invoice <code class="mono">${id}</code> (${b.reqBtc} BTC) berstatus <strong>${String(inv.status).toUpperCase()}</strong>.`;
+      }
+      box.classList.remove('hidden');
+    }
+
+    function copyText(elId, btn) {
+      const txt = document.getElementById(elId).textContent;
+      navigator.clipboard?.writeText(txt);
+      const prev = btn.textContent;
+      btn.textContent = 'Copied!';
+      setTimeout(() => { btn.textContent = prev; }, 1200);
+    }
+
+    window.addEventListener('message', (evt) => {
+      const d = evt.data;
+      if (d && d.source === 'btc-gateway-snap' && d.event === 'invoice_status' && activeInvoice && d.invoice_id === activeInvoice.id) {
+        const bar = document.getElementById('snapStatusBar');
+        activeInvoice = {
+          ...activeInvoice,
+          status: d.status || activeInvoice.status,
+          required_sats: d.required_sats ?? activeInvoice.required_sats,
+          received_sats: d.received_sats ?? activeInvoice.received_sats,
+          received_btc: d.received_btc ?? activeInvoice.received_btc,
+          confirmed_sats: d.confirmed_sats ?? activeInvoice.confirmed_sats,
+          remaining_sats: d.remaining_sats ?? activeInvoice.remaining_sats,
+          remaining_btc: d.remaining_btc ?? activeInvoice.remaining_btc,
+          overpaid_sats: d.overpaid_sats ?? activeInvoice.overpaid_sats,
+          overpaid_btc: d.overpaid_btc ?? activeInvoice.overpaid_btc
+        };
+        applySnapStatusBanner(bar, activeInvoice);
+      }
+    });
+
+    loadConfig();
+    renderCatalog();
+    renderCart();
+  </script>
+</body>
+</html>

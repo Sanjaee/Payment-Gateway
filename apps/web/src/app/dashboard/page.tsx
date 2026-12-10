@@ -1,0 +1,288 @@
+'use client';
+
+import React, { useState } from 'react';
+import Link from 'next/link';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowDownLeft, ArrowUpRight, ExternalLink, Hammer, RefreshCw } from 'lucide-react';
+import { DashboardShell } from '@/components/layout/DashboardShell';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  StatusBadge
+} from '@/components/ui/primitives';
+import { apiRequest } from '@/lib/api/client';
+import type { InvoiceRecord, TransactionListItem, WalletBalances, WalletSummary } from '@/lib/api/schemas';
+import { formatBtcFromSats, formatDateTime, formatSats, shortHash } from '@/lib/utils';
+
+interface OverviewResp {
+  has_wallet: boolean;
+  network: 'regtest' | 'signet' | 'mainnet';
+  wallet: WalletSummary;
+  balances: WalletBalances;
+  invoice_counts: {
+    active_invoices: number;
+    completed_invoices: number;
+    expired_failed_invoices: number;
+  };
+  recent_txs: TransactionListItem[];
+  recent_invoices: InvoiceRecord[];
+}
+
+export default function DashboardPage() {
+  const queryClient = useQueryClient();
+  const [mining, setMining] = useState(false);
+
+  const { data, isLoading, refetch } = useQuery({
+    queryKey: ['dashboard-overview'],
+    queryFn: () => apiRequest<OverviewResp>('/api/v1/dashboard/overview')
+  });
+
+  const handleMineBlock = async () => {
+    setMining(true);
+    try {
+      await apiRequest('/api/v1/regtest/mine', {
+        method: 'POST',
+        body: JSON.stringify({ blocks: 1 })
+      });
+      await queryClient.invalidateQueries();
+    } finally {
+      setMining(false);
+    }
+  };
+
+  return (
+    <DashboardShell>
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight">Overview</h1>
+            <p className="text-xs text-[var(--fg-muted)]">
+              Ledger-reconciled Bitcoin balances, real-time invoice activity, and settlement metrics.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {data?.network === 'regtest' && (
+              <Button type="button" variant="outline" size="sm" onClick={handleMineBlock} disabled={mining}>
+                <Hammer className="h-3.5 w-3.5" /> {mining ? 'Mining...' : 'Mine 1 Regtest Block'}
+              </Button>
+            )}
+            <Button type="button" variant="secondary" size="sm" onClick={() => refetch()}>
+              <RefreshCw className="h-3.5 w-3.5" /> Refresh
+            </Button>
+            <Link href="/invoices">
+              <Button type="button" size="sm">Create Invoice</Button>
+            </Link>
+          </div>
+        </div>
+
+        {isLoading || !data ? (
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {[1, 2, 3, 4].map((i) => (
+              <Card key={i} className="h-28 animate-pulse" >
+                <div />
+              </Card>
+            ))}
+          </div>
+        ) : (
+          <>
+            <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-4">
+              <Card>
+                <CardHeader className="pb-1">
+                  <CardDescription>Total BTC Balance</CardDescription>
+                  <CardTitle className="text-2xl font-semibold tracking-tight tabular-nums" data-testid="total-btc-balance">
+                    {formatBtcFromSats(data.balances.total_sats)} BTC
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="text-xs text-[var(--fg-muted)]">
+                  {formatSats(data.balances.total_sats)} sats
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-1">
+                  <CardDescription>Available (Confirmed)</CardDescription>
+                  <CardTitle className="text-2xl font-semibold tracking-tight tabular-nums text-emerald-400">
+                    {formatBtcFromSats(data.balances.confirmed_sats)} BTC
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="text-xs text-[var(--fg-muted)]">
+                  {formatSats(data.balances.confirmed_sats)} sats spendable
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-1">
+                  <CardDescription>Pending (Mempool)</CardDescription>
+                  <CardTitle className="text-2xl font-semibold tracking-tight tabular-nums text-amber-400">
+                    {formatBtcFromSats(data.balances.unconfirmed_sats)} BTC
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="text-xs text-[var(--fg-muted)]">
+                  {formatSats(data.balances.unconfirmed_sats)} sats awaiting conf
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-1">
+                  <CardDescription>Total Received (Ledger)</CardDescription>
+                  <CardTitle className="text-2xl font-semibold tracking-tight tabular-nums">
+                    {formatBtcFromSats(data.balances.total_received_sats)} BTC
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="text-xs text-[var(--fg-muted)]">
+                  {formatSats(data.balances.total_received_sats)} sats
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-1">
+                  <CardDescription>Total Withdrawn</CardDescription>
+                  <CardTitle className="text-2xl font-semibold tracking-tight tabular-nums">
+                    {formatBtcFromSats(data.balances.total_withdrawn_sats)} BTC
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="text-xs text-[var(--fg-muted)]">
+                  {formatSats(data.balances.total_withdrawn_sats)} sats
+                </CardContent>
+              </Card>
+            </div>
+
+            <div className="grid sm:grid-cols-3 gap-4">
+              <Card className="p-4 flex items-center justify-between">
+                <div>
+                  <div className="text-xs text-[var(--fg-muted)]">Active Invoices</div>
+                  <div className="text-2xl font-bold tabular-nums">{data.invoice_counts.active_invoices}</div>
+                </div>
+                <Badge tone="info">Pending / Confirming</Badge>
+              </Card>
+              <Card className="p-4 flex items-center justify-between">
+                <div>
+                  <div className="text-xs text-[var(--fg-muted)]">Completed Payments</div>
+                  <div className="text-2xl font-bold tabular-nums text-emerald-400">
+                    {data.invoice_counts.completed_invoices}
+                  </div>
+                </div>
+                <Badge tone="success">Confirmed / Overpaid</Badge>
+              </Card>
+              <Card className="p-4 flex items-center justify-between">
+                <div>
+                  <div className="text-xs text-[var(--fg-muted)]">Failed / Expired / Underpaid</div>
+                  <div className="text-2xl font-bold tabular-nums text-amber-400">
+                    {data.invoice_counts.expired_failed_invoices}
+                  </div>
+                </div>
+                <Badge tone="warning">Needs Review</Badge>
+              </Card>
+            </div>
+
+            <div className="grid lg:grid-cols-2 gap-6">
+              <Card>
+                <CardHeader className="flex flex-row items-center justify-between">
+                  <div>
+                    <CardTitle>Recent Invoices</CardTitle>
+                    <CardDescription>Hosted checkout invoices & real-time statuses</CardDescription>
+                  </div>
+                  <Link href="/invoices" className="text-xs text-[#F7931A] hover:underline">
+                    View all
+                  </Link>
+                </CardHeader>
+                <CardContent>
+                  {data.recent_invoices.length === 0 ? (
+                    <div className="text-xs text-[var(--fg-muted)] py-6 text-center">
+                      No invoices created yet.
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {data.recent_invoices.map((inv) => (
+                        <div
+                          key={inv.id}
+                          className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-medium flex items-center gap-2">
+                              <span className="font-mono">{inv.public_id}</span>
+                              {inv.external_id && (
+                                <span className="text-[var(--fg-muted)]">({inv.external_id})</span>
+                              )}
+                            </div>
+                            <div className="text-[var(--fg-muted)] mt-0.5">
+                              {inv.btc_amount} BTC ({formatSats(inv.required_sats)} sats)
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <StatusBadge status={inv.status} />
+                            <Link
+                              href={`/checkout/${inv.public_id}`}
+                              target="_blank"
+                              className="p-1 text-[var(--fg-muted)] hover:text-[var(--fg)]"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                            </Link>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="flex flex-row items-center justify-between">
+                  <div>
+                    <CardTitle>Realtime Transaction Activity</CardTitle>
+                    <CardDescription>Confirmed & mempool on-chain events</CardDescription>
+                  </div>
+                  <Link href="/transactions" className="text-xs text-[#F7931A] hover:underline">
+                    View all
+                  </Link>
+                </CardHeader>
+                <CardContent>
+                  {data.recent_txs.length === 0 ? (
+                    <div className="text-xs text-[var(--fg-muted)] py-6 text-center">
+                      No on-chain transactions observed yet.
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {data.recent_txs.map((tx) => (
+                        <div
+                          key={tx.id}
+                          className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-xs"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {tx.direction === 'incoming' ? (
+                              <ArrowDownLeft className="h-4 w-4 text-emerald-400 shrink-0" />
+                            ) : (
+                              <ArrowUpRight className="h-4 w-4 text-amber-400 shrink-0" />
+                            )}
+                            <div className="min-w-0">
+                              <div className="font-mono">{shortHash(tx.txid)}</div>
+                              <div className="text-[var(--fg-muted)]">
+                                {formatDateTime(tx.timestamp)} • {tx.confirmations} conf
+                              </div>
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <div className="font-semibold tracking-tight tabular-nums">
+                              {tx.direction === 'incoming' ? '+' : '-'}
+                              {formatBtcFromSats(tx.amount_sats)} BTC
+                            </div>
+                            <StatusBadge status={tx.status} />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </div>
+          </>
+        )}
+      </div>
+    </DashboardShell>
+  );
+}

@@ -1,0 +1,19 @@
+# Dependencies & build outputs
+node_modules/
+apps/web/.next/
+apps/web/.svelte-kit/
+apps/web/build/
+apps/web/test-results/
+apps/web/playwright-report/
+services/api/api.exe
+services/api/listener.exe
+graphify-out/
+
+# Local environment secrets
+deployments/*/.env
+!deployments/*/.env.example
+deployments/*/bitcoin.local.conf
+
+# OS & editor junk
+.DS_Store
+Thumbs.db

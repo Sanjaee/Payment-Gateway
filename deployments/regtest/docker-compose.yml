@@ -1,0 +1,167 @@
+services:
+  bitcoind:
+    image: bitcoin/bitcoin:28.1
+    container_name: btc-gateway-regtest-bitcoind
+    restart: unless-stopped
+    command: ['-conf=/etc/bitcoin/bitcoin.conf']
+    volumes:
+      - regtest_bitcoin_data:/home/bitcoin/.bitcoin
+      - ./bitcoin.conf:/etc/bitcoin/bitcoin.conf:ro
+    ports:
+      - '127.0.0.1:18443:18443'
+      - '127.0.0.1:28332:28332'
+      - '127.0.0.1:28333:28333'
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'bitcoin-cli',
+          '-conf=/etc/bitcoin/bitcoin.conf',
+          'getblockchaininfo'
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  postgres:
+    image: postgres:17-alpine
+    container_name: btc-gateway-regtest-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-btcgateway}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-regtest-pg-pass}
+      POSTGRES_DB: ${POSTGRES_DB:-btcgateway_regtest}
+    ports:
+      - '127.0.0.1:5432:5432'
+    volumes:
+      - regtest_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'pg_isready -U ${POSTGRES_USER:-btcgateway} -d ${POSTGRES_DB:-btcgateway_regtest}'
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    container_name: btc-gateway-regtest-redis
+    restart: unless-stopped
+    command: ['redis-server', '--appendonly', 'yes']
+    ports:
+      - '127.0.0.1:6379:6379'
+    volumes:
+      - regtest_redis_data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  api:
+    build:
+      context: ../../services/api
+      dockerfile: Dockerfile
+    container_name: btc-gateway-regtest-api
+    restart: unless-stopped
+    entrypoint: ['/usr/local/bin/api']
+    environment:
+      APP_ENV_NETWORK: ${APP_ENV_NETWORK:-regtest}
+      MAINNET_ENABLED: 'false'
+      DATABASE_URL: ${DATABASE_URL:-postgres://btcgateway:regtest-pg-pass@postgres:5432/btcgateway_regtest?sslmode=disable}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      BITCOIN_RPC_URL: ${BITCOIN_RPC_URL:-http://bitcoind:18443}
+      BITCOIN_RPC_USER: ${BITCOIN_RPC_USER:-btcwallet}
+      BITCOIN_RPC_PASS: ${BITCOIN_RPC_PASS:-regtest-local-dev-pass}
+      BITCOIN_REGTEST_WALLET: ${BITCOIN_REGTEST_WALLET:-regtest_miner}
+      ZMQ_RAWTX_ADDR: ${ZMQ_RAWTX_ADDR:-tcp://bitcoind:28332}
+      ZMQ_HASHBLOCK_ADDR: ${ZMQ_HASHBLOCK_ADDR:-tcp://bitcoind:28333}
+      API_LISTEN_ADDR: ${API_LISTEN_ADDR:-:8081}
+      ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-http://localhost:3000}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3000}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URL: ${GOOGLE_REDIRECT_URL:-http://localhost:3000/api/v1/auth/google/callback}
+      OAUTH_REGTEST_STUB_ENABLED: ${OAUTH_REGTEST_STUB_ENABLED:-true}
+      SESSION_SECRET: ${SESSION_SECRET:-regtest-dev-session-secret-change-in-prod-32bytes}
+      WEBHOOK_ENC_KEY: ${WEBHOOK_ENC_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      EXCHANGE_RATE_MODE: ${EXCHANGE_RATE_MODE:-hybrid}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      bitcoind:
+        condition: service_healthy
+
+  listener:
+    build:
+      context: ../../services/api
+      dockerfile: Dockerfile
+    container_name: btc-gateway-regtest-listener
+    restart: unless-stopped
+    entrypoint: ['/usr/local/bin/listener']
+    environment:
+      APP_ENV_NETWORK: ${APP_ENV_NETWORK:-regtest}
+      MAINNET_ENABLED: 'false'
+      DATABASE_URL: ${DATABASE_URL:-postgres://btcgateway:regtest-pg-pass@postgres:5432/btcgateway_regtest?sslmode=disable}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      BITCOIN_RPC_URL: ${BITCOIN_RPC_URL:-http://bitcoind:18443}
+      BITCOIN_RPC_USER: ${BITCOIN_RPC_USER:-btcwallet}
+      BITCOIN_RPC_PASS: ${BITCOIN_RPC_PASS:-regtest-local-dev-pass}
+      ZMQ_RAWTX_ADDR: ${ZMQ_RAWTX_ADDR:-tcp://bitcoind:28332}
+      ZMQ_HASHBLOCK_ADDR: ${ZMQ_HASHBLOCK_ADDR:-tcp://bitcoind:28333}
+      WEBHOOK_ENC_KEY: ${WEBHOOK_ENC_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      SCANNER_POLL_INTERVAL_SECONDS: ${SCANNER_POLL_INTERVAL_SECONDS:-3}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      bitcoind:
+        condition: service_healthy
+      api:
+        condition: service_started
+
+  web:
+    build:
+      context: ../../apps/web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ''
+        NEXT_PUBLIC_APP_NETWORK: ${APP_ENV_NETWORK:-regtest}
+    container_name: btc-gateway-regtest-web
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOSTNAME: 0.0.0.0
+      NEXT_PUBLIC_API_BASE_URL: ''
+      NEXT_PUBLIC_APP_NETWORK: ${APP_ENV_NETWORK:-regtest}
+    depends_on:
+      api:
+        condition: service_started
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: btc-gateway-regtest-nginx
+    restart: unless-stopped
+    ports:
+      - '${REGTEST_HTTP_PORT:-3000}:80'
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      web:
+        condition: service_started
+      api:
+        condition: service_started
+
+volumes:
+  regtest_bitcoin_data:
+  regtest_pg_data:
+  regtest_redis_data:

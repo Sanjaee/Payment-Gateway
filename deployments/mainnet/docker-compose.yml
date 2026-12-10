@@ -1,0 +1,149 @@
+services:
+  bitcoind:
+    image: bitcoin/bitcoin:28.1
+    container_name: btc-gateway-mainnet-bitcoind
+    restart: unless-stopped
+    stop_grace_period: 120s
+    command: ['-conf=/etc/bitcoin/bitcoin.conf']
+    volumes:
+      - mainnet_bitcoin_data:/home/bitcoin/.bitcoin
+      - ./bitcoin.conf:/etc/bitcoin/bitcoin.conf:ro
+    healthcheck:
+      test: ['CMD', 'bitcoin-cli', '-conf=/etc/bitcoin/bitcoin.conf', 'getblockchaininfo']
+      interval: 15s
+      timeout: 5s
+      retries: 20
+
+  postgres:
+    image: postgres:17-alpine
+    container_name: btc-gateway-mainnet-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-btcgateway_prod}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:-btcgateway_mainnet}
+    volumes:
+      - mainnet_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-btcgateway_prod} -d ${POSTGRES_DB:-btcgateway_mainnet}']
+      interval: 10s
+      timeout: 5s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    container_name: btc-gateway-mainnet-redis
+    restart: unless-stopped
+    command: ['redis-server', '--appendonly', 'yes']
+    volumes:
+      - mainnet_redis_data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 15
+
+  api:
+    build:
+      context: ../../services/api
+      dockerfile: Dockerfile
+    container_name: btc-gateway-mainnet-api
+    restart: unless-stopped
+    entrypoint: ['/usr/local/bin/api']
+    environment:
+      APP_ENV_NETWORK: mainnet
+      MAINNET_ENABLED: ${MAINNET_ENABLED:-false}
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      BITCOIN_RPC_URL: ${BITCOIN_RPC_URL:-http://bitcoind:8332}
+      BITCOIN_RPC_USER: ${BITCOIN_RPC_USER:-btcwallet_mainnet}
+      BITCOIN_RPC_PASS: ${BITCOIN_RPC_PASS:?BITCOIN_RPC_PASS must be set}
+      ZMQ_RAWTX_ADDR: ${ZMQ_RAWTX_ADDR:-tcp://bitcoind:28332}
+      ZMQ_HASHBLOCK_ADDR: ${ZMQ_HASHBLOCK_ADDR:-tcp://bitcoind:28333}
+      API_LISTEN_ADDR: :8081
+      ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:?ALLOWED_ORIGIN must be set}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL must be set}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?GOOGLE_CLIENT_ID must be set}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:?GOOGLE_CLIENT_SECRET must be set}
+      GOOGLE_REDIRECT_URL: ${GOOGLE_REDIRECT_URL:?GOOGLE_REDIRECT_URL must be set}
+      OAUTH_REGTEST_STUB_ENABLED: 'false'
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET must be set}
+      WEBHOOK_ENC_KEY: ${WEBHOOK_ENC_KEY:?WEBHOOK_ENC_KEY must be set}
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      EXCHANGE_RATE_MODE: live
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      bitcoind:
+        condition: service_healthy
+
+  listener:
+    build:
+      context: ../../services/api
+      dockerfile: Dockerfile
+    container_name: btc-gateway-mainnet-listener
+    restart: unless-stopped
+    entrypoint: ['/usr/local/bin/listener']
+    environment:
+      APP_ENV_NETWORK: mainnet
+      MAINNET_ENABLED: ${MAINNET_ENABLED:-false}
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      BITCOIN_RPC_URL: ${BITCOIN_RPC_URL:-http://bitcoind:8332}
+      BITCOIN_RPC_USER: ${BITCOIN_RPC_USER:-btcwallet_mainnet}
+      BITCOIN_RPC_PASS: ${BITCOIN_RPC_PASS:?BITCOIN_RPC_PASS must be set}
+      ZMQ_RAWTX_ADDR: ${ZMQ_RAWTX_ADDR:-tcp://bitcoind:28332}
+      ZMQ_HASHBLOCK_ADDR: ${ZMQ_HASHBLOCK_ADDR:-tcp://bitcoind:28333}
+      WEBHOOK_ENC_KEY: ${WEBHOOK_ENC_KEY:?WEBHOOK_ENC_KEY must be set}
+      SCANNER_POLL_INTERVAL_SECONDS: ${SCANNER_POLL_INTERVAL_SECONDS:-15}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      bitcoind:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ../../apps/web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ''
+        NEXT_PUBLIC_APP_NETWORK: mainnet
+    container_name: btc-gateway-mainnet-web
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOSTNAME: 0.0.0.0
+      NEXT_PUBLIC_API_BASE_URL: ''
+      NEXT_PUBLIC_APP_NETWORK: mainnet
+    depends_on:
+      api:
+        condition: service_started
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: btc-gateway-mainnet-nginx
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+    depends_on:
+      web:
+        condition: service_started
+      api:
+        condition: service_started
+
+volumes:
+  mainnet_bitcoin_data:
+  mainnet_pg_data:
+  mainnet_redis_data:

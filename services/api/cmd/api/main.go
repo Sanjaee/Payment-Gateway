@@ -1,0 +1,151 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"btc-gateway/api/internal/bitcoin"
+	"btc-gateway/api/internal/config"
+	"btc-gateway/api/internal/invoice"
+	"btc-gateway/api/internal/observability"
+	"btc-gateway/api/internal/rates"
+	"btc-gateway/api/internal/redisclient"
+	"btc-gateway/api/internal/repository"
+	"btc-gateway/api/internal/websocket"
+	"btc-gateway/api/internal/withdrawal"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func main() {
+	cfg, err := config.Load()
+	if err != nil {
+		panic(err)
+	}
+
+	logger := observability.NewLogger("btc-gateway-api", cfg.Network)
+	shutdownTracer, err := observability.InitTracer("btc-gateway-api", cfg.OtelEndpoint)
+	if err != nil {
+		logger.Error("init_tracer_failed", slog.String("error", err.Error()))
+	} else {
+		defer func() { _ = shutdownTracer(context.Background()) }()
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	if err != nil {
+		logger.Error("pg_connect_failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	defer pool.Close()
+
+	repo := repository.New(pool)
+	if err := repo.ApplyMigrations(ctx, cfg.MigrationsDir); err != nil {
+		logger.Error("migrations_failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+
+	redisClient, err := redisclient.New(cfg.RedisURL)
+	if err != nil {
+		logger.Error("redis_init_failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	defer redisClient.Close()
+
+	rpc := bitcoin.NewRPCClient(cfg.BitcoinRPCURL, cfg.BitcoinRPCUser, cfg.BitcoinRPCPass)
+	ratesSvc := rates.NewService(cfg.ExchangeRateMode, redisClient)
+	invoiceSvc := invoice.NewService(repo, ratesSvc, cfg.Network, cfg.PublicBaseURL)
+	withdrawSvc := withdrawal.NewService(repo, rpc, cfg.Network)
+	hub := websocket.NewHub(cfg.AllowedOrigin)
+
+	go listenPostgresEvents(ctx, cfg.DatabaseURL, hub, logger)
+
+	if cfg.Network == "regtest" {
+		go func() {
+			bgCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			if _, err := rpc.EnsureRegtestMinerWallet(bgCtx, cfg.RegtestMinerWallet); err != nil {
+				logger.Warn("regtest_miner_init_pending", slog.String("error", err.Error()))
+			}
+		}()
+	}
+
+	srv := NewServer(cfg, repo, redisClient, rpc, ratesSvc, invoiceSvc, withdrawSvc, hub, logger)
+	handler := observability.HTTPMiddleware(logger)(srv.Router())
+
+	httpServer := &http.Server{
+		Addr:              cfg.APIListenAddr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      0, // Required for long-lived SSE / WebSocket connections
+		IdleTimeout:       120 * time.Second,
+	}
+
+	go func() {
+		logger.Info("api_listening", slog.String("addr", cfg.APIListenAddr))
+		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("http_server_failed", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+	}()
+
+	<-ctx.Done()
+	logger.Info("api_shutting_down")
+	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = httpServer.Shutdown(shutCtx)
+}
+
+func listenPostgresEvents(ctx context.Context, dbURL string, hub *websocket.Hub, logger *slog.Logger) {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		pool, err := pgxpool.New(ctx, dbURL)
+		if err != nil {
+			time.Sleep(3 * time.Second)
+			continue
+		}
+		conn, err := pool.Acquire(ctx)
+		if err != nil {
+			pool.Close()
+			time.Sleep(3 * time.Second)
+			continue
+		}
+		if _, err := conn.Exec(ctx, "LISTEN "+repository.NotifyChannel); err != nil {
+			conn.Release()
+			pool.Close()
+			time.Sleep(3 * time.Second)
+			continue
+		}
+
+		for {
+			notif, err := conn.Conn().WaitForNotification(ctx)
+			if err != nil {
+				logger.Warn("pg_notify_reconnect", slog.String("error", err.Error()))
+				break
+			}
+			var env websocket.EventEnvelope
+			if json.Unmarshal([]byte(notif.Payload), &env) == nil {
+				hub.Broadcast(env)
+			}
+		}
+		conn.Release()
+		pool.Close()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
+}

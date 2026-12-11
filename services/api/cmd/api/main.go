@@ -64,7 +64,12 @@ func main() {
 	rpc := bitcoin.NewRPCClient(cfg.BitcoinRPCURL, cfg.BitcoinRPCUser, cfg.BitcoinRPCPass)
 	ratesSvc := rates.NewService(cfg.ExchangeRateMode, redisClient)
 	invoiceSvc := invoice.NewService(repo, ratesSvc, cfg.Network, cfg.PublicBaseURL)
-	withdrawSvc := withdrawal.NewService(repo, rpc, cfg.Network)
+	withdrawSvc := withdrawal.NewService(repo, rpc, cfg.Network, withdrawal.PlatformFeeConfig{
+		FeeBPS:                  cfg.PlatformFeeBPS,
+		TreasuryXpub:            cfg.PlatformTreasuryXpub,
+		MinSats:                 cfg.PlatformFeeMinSats,
+		MaxSingleWithdrawalSats: cfg.MaxSingleWithdrawalSats,
+	})
 	hub := websocket.NewHub(cfg.AllowedOrigin)
 
 	go listenPostgresEvents(ctx, cfg.DatabaseURL, hub, logger)

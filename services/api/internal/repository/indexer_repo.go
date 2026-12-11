@@ -73,6 +73,8 @@ type WalletImpact struct {
 	MerchantID      uuid.UUID
 	TxID            string
 	Status          string
+	Direction       string
+	AmountSats      int64
 	InvoicePublicID string
 	InvoiceStatus   string
 	RequiredSats    int64
@@ -263,7 +265,7 @@ func (r *Repository) ConnectBlockAtomic(ctx context.Context, blk IndexedBlock) (
 
 	// Update withdrawal confirmations & emit withdrawal.confirmed once threshold (1 conf) reached
 	wRows, err := tx.Query(ctx, `
-		SELECT w.id, w.public_id, w.merchant_id, w.wallet_id, w.txid, w.amount_sats, w.fee_sats, bt.confirmations, w.status
+		SELECT w.id, w.public_id, w.merchant_id, w.wallet_id, w.txid, w.amount_sats, w.fee_sats, w.platform_fee_sats, bt.confirmations, w.status
 		FROM withdrawals w
 		JOIN blockchain_transactions bt ON bt.network = w.network AND bt.txid = w.txid
 		WHERE w.network = $1 AND w.txid <> '' AND w.status IN ('broadcast', 'confirming') AND bt.block_height IS NOT NULL
@@ -273,20 +275,21 @@ func (r *Repository) ConnectBlockAtomic(ctx context.Context, blk IndexedBlock) (
 		return nil, err
 	}
 	type wdUpdate struct {
-		id         uuid.UUID
-		publicID   string
-		merchantID uuid.UUID
-		walletID   uuid.UUID
-		txid       string
-		amt        int64
-		fee        int64
-		confs      int
-		prevStatus string
+		id          uuid.UUID
+		publicID    string
+		merchantID  uuid.UUID
+		walletID    uuid.UUID
+		txid        string
+		amt         int64
+		fee         int64
+		platformFee int64
+		confs       int
+		prevStatus  string
 	}
 	var wUpdates []wdUpdate
 	for wRows.Next() {
 		var u wdUpdate
-		if wRows.Scan(&u.id, &u.publicID, &u.merchantID, &u.walletID, &u.txid, &u.amt, &u.fee, &u.confs, &u.prevStatus) == nil {
+		if wRows.Scan(&u.id, &u.publicID, &u.merchantID, &u.walletID, &u.txid, &u.amt, &u.fee, &u.platformFee, &u.confs, &u.prevStatus) == nil {
 			wUpdates = append(wUpdates, u)
 		}
 	}
@@ -307,6 +310,13 @@ func (r *Repository) ConnectBlockAtomic(ctx context.Context, blk IndexedBlock) (
 		if err != nil {
 			return nil, err
 		}
+		_, _ = tx.Exec(ctx, `
+			UPDATE platform_fee_records
+			SET confirmations = $2, status = $3::text,
+			    confirmed_at = CASE WHEN $3::text = 'confirmed' THEN COALESCE(confirmed_at, NOW()) ELSE confirmed_at END,
+			    updated_at = NOW()
+			WHERE withdrawal_id = $1
+		`, u.id, u.confs, newStatus)
 		if newStatus == "confirmed" && u.prevStatus != "confirmed" {
 			_, _ = tx.Exec(ctx, `
 				INSERT INTO ledger_entries (network, merchant_id, wallet_id, entry_type, reference_type, reference_id, txid, amount_sats, idempotency_key)
@@ -322,12 +332,21 @@ func (r *Repository) ConnectBlockAtomic(ctx context.Context, blk IndexedBlock) (
 				`, blk.Network, u.merchantID, u.walletID, u.publicID, u.txid, -u.fee, fmt.Sprintf("wd_fee:%s:%s", blk.Network, u.txid))
 			}
 
+			if u.platformFee > 0 {
+				_, _ = tx.Exec(ctx, `
+					INSERT INTO ledger_entries (network, merchant_id, wallet_id, entry_type, reference_type, reference_id, txid, amount_sats, idempotency_key)
+					VALUES ($1,$2,$3,'fee_expense','withdrawal',$4,$5,$6,$7)
+					ON CONFLICT (idempotency_key) DO NOTHING
+				`, blk.Network, u.merchantID, u.walletID, u.publicID, u.txid, -u.platformFee, fmt.Sprintf("wd_pfee:%s:%s", blk.Network, u.txid))
+			}
+
 			_ = EnqueueWebhookEventTx(ctx, tx, u.merchantID, blk.Network, "withdrawal.confirmed", u.publicID, map[string]any{
-				"withdrawal_id": u.publicID,
-				"txid":          u.txid,
-				"amount_sats":   u.amt,
-				"fee_sats":      u.fee,
-				"confirmations": u.confs,
+				"withdrawal_id":     u.publicID,
+				"txid":              u.txid,
+				"amount_sats":       u.amt,
+				"fee_sats":          u.fee,
+				"platform_fee_sats": u.platformFee,
+				"confirmations":     u.confs,
 				"status":        "confirmed",
 			})
 			impacts = append(impacts, WalletImpact{WalletID: u.walletID, MerchantID: u.merchantID, TxID: u.txid, Status: "confirmed"})
@@ -441,6 +460,9 @@ func applyTxUpdatesTx(
 
 	var impacts []WalletImpact
 	impactedSet := make(map[uuid.UUID]bool)
+	outgoingSet := make(map[uuid.UUID]bool)
+	incomingSatsByWallet := make(map[uuid.UUID]int64)
+	incomingMerchantByWallet := make(map[uuid.UUID]uuid.UUID)
 
 	for _, sm := range spentMatches {
 		if _, err := tx.Exec(ctx, `
@@ -450,9 +472,16 @@ func applyTxUpdatesTx(
 		`, sm.utxoID, itx.TxID, blockHeight); err != nil {
 			return nil, err
 		}
+		outgoingSet[sm.walletID] = true
 		if !impactedSet[sm.walletID] {
 			impactedSet[sm.walletID] = true
-			impacts = append(impacts, WalletImpact{WalletID: sm.walletID, MerchantID: sm.merchantID, TxID: itx.TxID, Status: txStatus})
+			impacts = append(impacts, WalletImpact{
+				WalletID:   sm.walletID,
+				MerchantID: sm.merchantID,
+				TxID:       itx.TxID,
+				Status:     txStatus,
+				Direction:  "outgoing",
+			})
 		}
 	}
 
@@ -546,10 +575,38 @@ func applyTxUpdatesTx(
 			`, network, m.MerchantID, m.WalletID, itx.TxID, o.ValueSats, fmt.Sprintf("dep:%s:%s:%d", network, itx.TxID, o.Vout))
 		}
 
-		if !impactedSet[m.WalletID] {
+		if !outgoingSet[m.WalletID] && m.Chain == "external" {
+			incomingSatsByWallet[m.WalletID] += o.ValueSats
+			incomingMerchantByWallet[m.WalletID] = m.MerchantID
+		} else if !impactedSet[m.WalletID] {
 			impactedSet[m.WalletID] = true
-			impacts = append(impacts, WalletImpact{WalletID: m.WalletID, MerchantID: m.MerchantID, TxID: itx.TxID, Status: txStatus})
+			dir := "incoming"
+			if outgoingSet[m.WalletID] {
+				dir = "outgoing"
+			}
+			impacts = append(impacts, WalletImpact{
+				WalletID:   m.WalletID,
+				MerchantID: m.MerchantID,
+				TxID:       itx.TxID,
+				Status:     txStatus,
+				Direction:  dir,
+			})
 		}
+	}
+
+	for wid, merchantID := range incomingMerchantByWallet {
+		if impactedSet[wid] {
+			continue
+		}
+		impactedSet[wid] = true
+		impacts = append(impacts, WalletImpact{
+			WalletID:   wid,
+			MerchantID: merchantID,
+			TxID:       itx.TxID,
+			Status:     txStatus,
+			Direction:  "incoming",
+			AmountSats: incomingSatsByWallet[wid],
+		})
 	}
 
 	return impacts, nil
@@ -803,6 +860,13 @@ func (r *Repository) RollbackToAncestorAtomic(ctx context.Context, network strin
 		SET status = 'broadcast', confirmations = 0, confirmed_at = NULL, updated_at = NOW()
 		FROM blockchain_transactions bt
 		WHERE w.network = $1 AND w.txid = bt.txid AND bt.network = $1 AND bt.status = 'reorged'
+	`, network)
+
+	_, _ = tx.Exec(ctx, `
+		UPDATE platform_fee_records p
+		SET status = 'broadcast', confirmations = 0, confirmed_at = NULL, updated_at = NOW()
+		FROM blockchain_transactions bt
+		WHERE p.network = $1 AND p.txid = bt.txid AND bt.network = $1 AND bt.status = 'reorged'
 	`, network)
 
 	// Append immutable reorg_reversal entries for any ledger entries tied to rolled-back transactions

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"btc-gateway/api/internal/address"
@@ -17,37 +18,77 @@ import (
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
 	"github.com/btcsuite/btcd/txscript/v2"
 	"github.com/btcsuite/btcd/wire"
+	wirev2 "github.com/btcsuite/btcd/wire/v2"
 	"github.com/google/uuid"
 )
 
 const (
-	DustThresholdSats int64 = 546
-	HardenedBit       uint32 = 0x80000000
+	DustThresholdSats            int64  = 546
+	HardenedBit                  uint32 = 0x80000000
+	MaxFeeRateSatVB              int    = 1000
+	MaxPendingWithdrawalsPerWallet      = 3
+	PendingWithdrawalTTL                = 15 * time.Minute
 )
 
 var (
-	ErrInsufficientFunds  = errors.New("insufficient confirmed funds")
-	ErrInvalidWithdrawal  = errors.New("invalid withdrawal request")
-	ErrInvalidSignedTx    = errors.New("invalid signed transaction")
-	ErrMempoolRejected    = errors.New("transaction rejected by Bitcoin Core mempool")
+	ErrInsufficientFunds         = errors.New("insufficient confirmed funds")
+	ErrInvalidWithdrawal         = errors.New("invalid withdrawal request")
+	ErrInvalidSignedTx           = errors.New("invalid signed transaction")
+	ErrMempoolRejected           = errors.New("transaction rejected by Bitcoin Core mempool")
+	ErrTooManyPendingWithdrawals = errors.New("too many pending unsigned withdrawals; sign or cancel existing requests first")
+	ErrWithdrawalExpired         = errors.New("prepared withdrawal PSBT expired; please prepare a fresh withdrawal")
 )
 
 type FeeEstimate struct {
-	Network       string `json:"network"`
-	SlowSatVB     int    `json:"slow_sat_vb"`
-	NormalSatVB   int    `json:"normal_sat_vb"`
-	FastSatVB     int    `json:"fast_sat_vb"`
-	MinRelaySatVB int    `json:"min_relay_sat_vb"`
+	Network            string `json:"network"`
+	SlowSatVB          int    `json:"slow_sat_vb"`
+	NormalSatVB        int    `json:"normal_sat_vb"`
+	FastSatVB          int    `json:"fast_sat_vb"`
+	MinRelaySatVB      int    `json:"min_relay_sat_vb"`
+	PlatformFeeBPS     int    `json:"platform_fee_bps"`
+	PlatformFeeMinSats int64  `json:"platform_fee_min_sats"`
+	PlatformFeeEnabled bool   `json:"platform_fee_enabled"`
+}
+
+type PlatformFeeConfig struct {
+	FeeBPS                  int
+	TreasuryXpub            string
+	MinSats                 int64
+	MaxSingleWithdrawalSats int64
+}
+
+func (c PlatformFeeConfig) Enabled() bool {
+	return c.FeeBPS > 0 && strings.TrimSpace(c.TreasuryXpub) != ""
 }
 
 type Service struct {
-	repo    *repository.Repository
-	rpc     *bitcoin.RPCClient
-	network string
+	repo           *repository.Repository
+	rpc            *bitcoin.RPCClient
+	network        string
+	pfCfg          PlatformFeeConfig
+	broadcastLocks sync.Map
 }
 
-func NewService(repo *repository.Repository, rpc *bitcoin.RPCClient, network string) *Service {
-	return &Service{repo: repo, rpc: rpc, network: network}
+func NewService(repo *repository.Repository, rpc *bitcoin.RPCClient, network string, pfCfg PlatformFeeConfig) *Service {
+	if pfCfg.MinSats < DustThresholdSats {
+		pfCfg.MinSats = DustThresholdSats
+	}
+	return &Service{repo: repo, rpc: rpc, network: network, pfCfg: pfCfg}
+}
+
+// ComputePlatformFeeSats calculates the platform fee in integer satoshis, skipping fees below the dust floor.
+func ComputePlatformFeeSats(amountSats int64, feeBPS int, minSats int64, enabled bool) int64 {
+	if !enabled || feeBPS <= 0 || amountSats <= 0 {
+		return 0
+	}
+	if minSats < DustThresholdSats {
+		minSats = DustThresholdSats
+	}
+	fee := (amountSats * int64(feeBPS)) / 10000
+	if fee < minSats {
+		return 0
+	}
+	return fee
 }
 
 func (s *Service) EstimateFees(ctx context.Context) FeeEstimate {
@@ -66,40 +107,42 @@ func (s *Service) EstimateFees(ctx context.Context) FeeEstimate {
 	}
 
 	return FeeEstimate{
-		Network:       s.network,
-		SlowSatVB:     slow,
-		NormalSatVB:   normal,
-		FastSatVB:     fast,
-		MinRelaySatVB: 1,
+		Network:            s.network,
+		SlowSatVB:          slow,
+		NormalSatVB:        normal,
+		FastSatVB:          fast,
+		MinRelaySatVB:      1,
+		PlatformFeeBPS:     s.pfCfg.FeeBPS,
+		PlatformFeeMinSats: s.pfCfg.MinSats,
+		PlatformFeeEnabled: s.pfCfg.Enabled(),
 	}
 }
 
-func (s *Service) MaxSpendableSats(ctx context.Context, walletID uuid.UUID, destAddress string, feeRateSatVB int) (int64, int64, error) {
+func (s *Service) MaxSpendableSats(ctx context.Context, walletID uuid.UUID, destAddress string, feeRateSatVB int) (int64, int64, int64, error) {
 	if feeRateSatVB < 1 {
 		feeRateSatVB = 1
 	}
+	if feeRateSatVB > MaxFeeRateSatVB {
+		return 0, 0, 0, fmt.Errorf("%w: fee_rate_sat_vb exceeds maximum (%d)", ErrInvalidWithdrawal, MaxFeeRateSatVB)
+	}
 	_, destType, err := address.ScriptPubKeyForAddress(destAddress, s.network)
 	if err != nil {
-		return 0, 0, fmt.Errorf("%w: %v", ErrInvalidWithdrawal, err)
+		return 0, 0, 0, fmt.Errorf("%w: %v", ErrInvalidWithdrawal, err)
 	}
 	utxos, err := s.repo.ListSpendableUTXOs(ctx, walletID, s.network)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	if len(utxos) == 0 {
-		return 0, 0, ErrInsufficientFunds
+		return 0, 0, 0, ErrInsufficientFunds
 	}
-	var total int64
-	for _, u := range utxos {
-		total += u.AmountSats
+	_, sendAmt, minerFee, platformFee, _, err := SelectUTXOsAndComputeFeesWithPlatformFee(
+		utxos, 0, feeRateSatVB, destType, true, s.pfCfg.FeeBPS, s.pfCfg.MinSats, s.pfCfg.Enabled(),
+	)
+	if err != nil {
+		return 0, 0, 0, err
 	}
-	vsize := estimateVSize(utxos, destType, false)
-	fee := int64(vsize) * int64(feeRateSatVB)
-	maxSend := total - fee
-	if maxSend < DustThresholdSats {
-		return 0, fee, ErrInsufficientFunds
-	}
-	return maxSend, fee, nil
+	return sendAmt, minerFee, platformFee, nil
 }
 
 type PrepareRequest struct {
@@ -122,8 +165,20 @@ func (s *Service) PreparePSBT(ctx context.Context, req PrepareRequest) (reposito
 	if req.FeeRateSatVB < 1 {
 		req.FeeRateSatVB = 1
 	}
+	if req.FeeRateSatVB > MaxFeeRateSatVB {
+		return repository.WithdrawalRecord{}, fmt.Errorf("%w: fee_rate_sat_vb exceeds maximum (%d)", ErrInvalidWithdrawal, MaxFeeRateSatVB)
+	}
 	if !req.SendMax && req.AmountSats < DustThresholdSats {
 		return repository.WithdrawalRecord{}, fmt.Errorf("%w: amount must be at least %d sats", ErrInvalidWithdrawal, DustThresholdSats)
+	}
+
+	_ = s.repo.ExpireStalePendingWithdrawals(ctx, req.WalletID, s.network, PendingWithdrawalTTL)
+	activePending, err := s.repo.CountActivePendingWithdrawals(ctx, req.WalletID, s.network)
+	if err != nil {
+		return repository.WithdrawalRecord{}, err
+	}
+	if activePending >= MaxPendingWithdrawalsPerWallet {
+		return repository.WithdrawalRecord{}, ErrTooManyPendingWithdrawals
 	}
 
 	utxos, err := s.repo.ListSpendableUTXOs(ctx, req.WalletID, s.network)
@@ -134,9 +189,35 @@ func (s *Service) PreparePSBT(ctx context.Context, req PrepareRequest) (reposito
 		return repository.WithdrawalRecord{}, ErrInsufficientFunds
 	}
 
-	selected, sendAmt, feeSats, changeSats, err := SelectUTXOsAndComputeFees(utxos, req.AmountSats, req.FeeRateSatVB, destType, req.SendMax)
+	selected, sendAmt, feeSats, platformFeeSats, changeSats, err := SelectUTXOsAndComputeFeesWithPlatformFee(
+		utxos, req.AmountSats, req.FeeRateSatVB, destType, req.SendMax, s.pfCfg.FeeBPS, s.pfCfg.MinSats, s.pfCfg.Enabled(),
+	)
 	if err != nil {
 		return repository.WithdrawalRecord{}, err
+	}
+	if s.pfCfg.MaxSingleWithdrawalSats > 0 && sendAmt > s.pfCfg.MaxSingleWithdrawalSats {
+		return repository.WithdrawalRecord{}, fmt.Errorf("%w: amount exceeds max single withdrawal limit (%d sats)", ErrInvalidWithdrawal, s.pfCfg.MaxSingleWithdrawalSats)
+	}
+
+	var platformFeeAddr string
+	var platformFeeIdxPtr *int
+	var platformFeeScript []byte
+	var appliedBPS int
+	if platformFeeSats >= DustThresholdSats && s.pfCfg.Enabled() {
+		addrStr, idx, err := s.repo.AllocatePlatformTreasuryAddress(ctx, s.network, s.pfCfg.TreasuryXpub)
+		if err != nil {
+			return repository.WithdrawalRecord{}, fmt.Errorf("allocate platform treasury address: %w", err)
+		}
+		pfs, _, err := address.ScriptPubKeyForAddress(addrStr, s.network)
+		if err != nil {
+			return repository.WithdrawalRecord{}, err
+		}
+		platformFeeAddr = addrStr
+		platformFeeIdxPtr = &idx
+		platformFeeScript = pfs
+		appliedBPS = s.pfCfg.FeeBPS
+	} else {
+		platformFeeSats = 0
 	}
 
 	var changeAddr string
@@ -156,7 +237,7 @@ func (s *Service) PreparePSBT(ctx context.Context, req PrepareRequest) (reposito
 		changeScript = cs
 	}
 
-	psbtB64, err := BuildUnsignedPSBTBase64(s.network, selected, destScript, sendAmt, changeScript, changeSats)
+	psbtB64, err := BuildUnsignedPSBTWithPlatformFeeBase64(s.network, selected, destScript, sendAmt, platformFeeScript, platformFeeSats, changeScript, changeSats)
 	if err != nil {
 		return repository.WithdrawalRecord{}, err
 	}
@@ -169,6 +250,10 @@ func (s *Service) PreparePSBT(ctx context.Context, req PrepareRequest) (reposito
 		AmountSats:         sendAmt,
 		FeeSats:            feeSats,
 		FeeRateSatVB:       req.FeeRateSatVB,
+		PlatformFeeSats:    platformFeeSats,
+		PlatformFeeAddress: platformFeeAddr,
+		PlatformFeeIndex:   platformFeeIdxPtr,
+		PlatformFeeBPS:     appliedBPS,
 		ChangeAddress:      changeAddr,
 		ChangeIndex:        changeIdxPtr,
 		ChangeSats:         changeSats,
@@ -186,45 +271,73 @@ func SelectUTXOsAndComputeFees(
 	destType string,
 	sendMax bool,
 ) (selected []repository.SelectedUTXORef, sendAmt int64, feeSats int64, changeSats int64, err error) {
+	sel, send, fee, _, chg, err := SelectUTXOsAndComputeFeesWithPlatformFee(utxos, requestedSats, feeRateSatVB, destType, sendMax, 0, DustThresholdSats, false)
+	return sel, send, fee, chg, err
+}
+
+func SelectUTXOsAndComputeFeesWithPlatformFee(
+	utxos []repository.SelectedUTXORef,
+	requestedSats int64,
+	feeRateSatVB int,
+	destType string,
+	sendMax bool,
+	feeBPS int,
+	minPlatformSats int64,
+	platformEnabled bool,
+) (selected []repository.SelectedUTXORef, sendAmt int64, feeSats int64, platformFeeSats int64, changeSats int64, err error) {
 	if sendMax {
 		var total int64
 		for _, u := range utxos {
 			total += u.AmountSats
 		}
-		vsize := estimateVSize(utxos, destType, false)
+		if platformEnabled && feeBPS > 0 {
+			feeWithPF := int64(estimateVSize(utxos, destType, true, false)) * int64(feeRateSatVB)
+			avail := total - feeWithPF
+			if avail >= DustThresholdSats {
+				candSend := (avail * 10000) / (10000 + int64(feeBPS))
+				pf := ComputePlatformFeeSats(candSend, feeBPS, minPlatformSats, true)
+				if pf >= DustThresholdSats && avail-pf >= DustThresholdSats {
+					return utxos, avail - pf, feeWithPF, pf, 0, nil
+				}
+			}
+		}
+		vsize := estimateVSize(utxos, destType, false, false)
 		fee := int64(vsize) * int64(feeRateSatVB)
 		send := total - fee
 		if send < DustThresholdSats {
-			return nil, 0, 0, 0, ErrInsufficientFunds
+			return nil, 0, 0, 0, 0, ErrInsufficientFunds
 		}
-		return utxos, send, fee, 0, nil
+		return utxos, send, fee, 0, 0, nil
 	}
+
+	pf := ComputePlatformFeeSats(requestedSats, feeBPS, minPlatformSats, platformEnabled)
+	hasPF := pf >= DustThresholdSats
 
 	var acc int64
 	for _, u := range utxos {
 		selected = append(selected, u)
 		acc += u.AmountSats
 
-		feeNoChange := int64(estimateVSize(selected, destType, false)) * int64(feeRateSatVB)
-		if acc < requestedSats+feeNoChange {
+		feeNoChange := int64(estimateVSize(selected, destType, hasPF, false)) * int64(feeRateSatVB)
+		if acc < requestedSats+pf+feeNoChange {
 			continue
 		}
 
 		// Try with change output first
-		feeWithChange := int64(estimateVSize(selected, destType, true)) * int64(feeRateSatVB)
-		rem := acc - requestedSats - feeWithChange
+		feeWithChange := int64(estimateVSize(selected, destType, hasPF, true)) * int64(feeRateSatVB)
+		rem := acc - requestedSats - pf - feeWithChange
 		if rem >= DustThresholdSats {
-			return selected, requestedSats, feeWithChange, rem, nil
+			return selected, requestedSats, feeWithChange, pf, rem, nil
 		}
 
 		// Remainder below dust: absorb into miner fee cleanly (no dust output)
-		return selected, requestedSats, acc - requestedSats, 0, nil
+		return selected, requestedSats, acc - requestedSats - pf, pf, 0, nil
 	}
 
-	return nil, 0, 0, 0, ErrInsufficientFunds
+	return nil, 0, 0, 0, 0, ErrInsufficientFunds
 }
 
-func estimateVSize(inputs []repository.SelectedUTXORef, destType string, hasChange bool) int {
+func estimateVSize(inputs []repository.SelectedUTXORef, destType string, hasPlatformFee bool, hasChange bool) int {
 	// Weight units / 4 rounded up: overhead 42 WU + inputs + outputs
 	wu := 42
 	for _, in := range inputs {
@@ -235,6 +348,9 @@ func estimateVSize(inputs []repository.SelectedUTXORef, destType string, hasChan
 		}
 	}
 	wu += outputWeightUnits(destType)
+	if hasPlatformFee {
+		wu += 124 // P2WPKH platform treasury output (31 vB)
+	}
 	if hasChange {
 		wu += 124 // P2WPKH change output (31 vB)
 	}
@@ -262,6 +378,19 @@ func BuildUnsignedPSBTBase64(
 	changeScript []byte,
 	changeSats int64,
 ) (string, error) {
+	return BuildUnsignedPSBTWithPlatformFeeBase64(network, selected, destScript, sendSats, nil, 0, changeScript, changeSats)
+}
+
+func BuildUnsignedPSBTWithPlatformFeeBase64(
+	network string,
+	selected []repository.SelectedUTXORef,
+	destScript []byte,
+	sendSats int64,
+	platformFeeScript []byte,
+	platformFeeSats int64,
+	changeScript []byte,
+	changeSats int64,
+) (string, error) {
 	_, coinType, err := address.NetworkParams(network)
 	if err != nil {
 		return "", err
@@ -274,13 +403,20 @@ func BuildUnsignedPSBTBase64(
 		if err != nil {
 			return "", fmt.Errorf("invalid input txid %s: %w", u.TxID, err)
 		}
-		outpoints = append(outpoints, wire.NewOutPoint(h, uint32(u.Vout)))
+		vout32, err := address.SafeUint32(u.Vout)
+		if err != nil {
+			return "", fmt.Errorf("invalid input vout %d: %w", u.Vout, err)
+		}
+		outpoints = append(outpoints, wire.NewOutPoint(h, vout32))
 		// Enable opt-in RBF (sequence 0xfffffffd)
 		nSeqs = append(nSeqs, 0xfffffffd)
 	}
 
 	outputs := []*wire.TxOut{
 		wire.NewTxOut(sendSats, destScript),
+	}
+	if platformFeeSats >= DustThresholdSats && len(platformFeeScript) > 0 {
+		outputs = append(outputs, wire.NewTxOut(platformFeeSats, platformFeeScript))
 	}
 	if changeSats >= DustThresholdSats && len(changeScript) > 0 {
 		outputs = append(outputs, wire.NewTxOut(changeSats, changeScript))
@@ -311,6 +447,10 @@ func BuildUnsignedPSBTBase64(
 
 		pubBytes, err := hex.DecodeString(u.PubKeyHex)
 		if err == nil && len(pubBytes) == 33 {
+			derivIdx, idxErr := address.SafeBIP32Index(u.DerivationIndex)
+			if idxErr != nil {
+				return "", fmt.Errorf("invalid input derivation index %d: %w", u.DerivationIndex, idxErr)
+			}
 			if u.Purpose == "bip86" {
 				xOnly := pubBytes[1:]
 				pkt.Inputs[i].TaprootInternalKey = xOnly
@@ -323,7 +463,7 @@ func BuildUnsignedPSBTBase64(
 							coinType | HardenedBit,
 							0 | HardenedBit,
 							chainNum,
-							uint32(u.DerivationIndex),
+							derivIdx,
 						},
 					},
 				}
@@ -337,7 +477,7 @@ func BuildUnsignedPSBTBase64(
 							coinType | HardenedBit,
 							0 | HardenedBit,
 							chainNum,
-							uint32(u.DerivationIndex),
+							derivIdx,
 						},
 					},
 				}
@@ -348,6 +488,33 @@ func BuildUnsignedPSBTBase64(
 	return pkt.B64Encode()
 }
 
+// VerifySignedTxInputs enforces that the signed transaction spends the exact prepared UTXOs
+// with non-empty witness data on every input.
+func VerifySignedTxInputs(msgTx *wirev2.MsgTx, expected []repository.SelectedUTXORef) error {
+	if len(expected) == 0 {
+		return fmt.Errorf("%w: prepared withdrawal has no selected inputs", ErrInvalidSignedTx)
+	}
+	if len(msgTx.TxIn) != len(expected) {
+		return fmt.Errorf("%w: input count mismatch (got %d, expected %d)", ErrInvalidSignedTx, len(msgTx.TxIn), len(expected))
+	}
+	expectedCounts := make(map[string]int, len(expected))
+	for _, u := range expected {
+		key := fmt.Sprintf("%s:%d", strings.ToLower(u.TxID), u.Vout)
+		expectedCounts[key]++
+	}
+	for _, in := range msgTx.TxIn {
+		if len(in.Witness) == 0 {
+			return fmt.Errorf("%w: transaction input lacks SegWit/Taproot witness", ErrInvalidSignedTx)
+		}
+		key := fmt.Sprintf("%s:%d", strings.ToLower(in.PreviousOutPoint.Hash.String()), in.PreviousOutPoint.Index)
+		if expectedCounts[key] <= 0 {
+			return fmt.Errorf("%w: unexpected transaction input %s", ErrInvalidSignedTx, key)
+		}
+		expectedCounts[key]--
+	}
+	return nil
+}
+
 // BroadcastSignedWithdrawal verifies that a locally signed raw transaction matches the prepared withdrawal,
 // passes Bitcoin Core's testmempoolaccept, broadcasts via sendrawtransaction, and records the broadcast.
 func (s *Service) BroadcastSignedWithdrawal(
@@ -355,6 +522,11 @@ func (s *Service) BroadcastSignedWithdrawal(
 	userID, merchantID uuid.UUID,
 	publicID, rawTxHex, ipAddress, userAgent string,
 ) (repository.WithdrawalRecord, error) {
+	muIface, _ := s.broadcastLocks.LoadOrStore(publicID, &sync.Mutex{})
+	mu := muIface.(*sync.Mutex)
+	mu.Lock()
+	defer mu.Unlock()
+
 	wd, err := s.repo.GetWithdrawalByPublicID(ctx, merchantID, publicID)
 	if err != nil {
 		return repository.WithdrawalRecord{}, err
@@ -365,6 +537,10 @@ func (s *Service) BroadcastSignedWithdrawal(
 		}
 		return repository.WithdrawalRecord{}, fmt.Errorf("%w: withdrawal status is %s", ErrInvalidSignedTx, wd.Status)
 	}
+	if time.Since(wd.CreatedAt) > PendingWithdrawalTTL {
+		_ = s.repo.CancelWithdrawal(ctx, merchantID, publicID)
+		return repository.WithdrawalRecord{}, ErrWithdrawalExpired
+	}
 
 	cleanedHex := strings.TrimSpace(rawTxHex)
 	msgTx, err := bitcoin.DecodeWireTxHex(cleanedHex)
@@ -374,16 +550,8 @@ func (s *Service) BroadcastSignedWithdrawal(
 	if len(msgTx.TxIn) == 0 || len(msgTx.TxOut) == 0 {
 		return repository.WithdrawalRecord{}, fmt.Errorf("%w: missing inputs or outputs", ErrInvalidSignedTx)
 	}
-
-	hasWitness := false
-	for _, in := range msgTx.TxIn {
-		if len(in.Witness) > 0 {
-			hasWitness = true
-			break
-		}
-	}
-	if !hasWitness {
-		return repository.WithdrawalRecord{}, fmt.Errorf("%w: transaction lacks SegWit/Taproot witness", ErrInvalidSignedTx)
+	if err := VerifySignedTxInputs(msgTx, wd.SelectedUTXOs); err != nil {
+		return repository.WithdrawalRecord{}, err
 	}
 
 	params, _, err := address.NetworkParams(s.network)
@@ -400,15 +568,33 @@ func (s *Service) BroadcastSignedWithdrawal(
 		return repository.WithdrawalRecord{}, fmt.Errorf("%w: destination output address mismatch", ErrInvalidSignedTx)
 	}
 
+	nextOutIdx := 1
+	// Verify optional platform fee output matches prepared treasury address & sats
+	if wd.PlatformFeeSats >= DustThresholdSats && wd.PlatformFeeAddress != "" {
+		if len(msgTx.TxOut) <= nextOutIdx || msgTx.TxOut[nextOutIdx].Value != wd.PlatformFeeSats {
+			return repository.WithdrawalRecord{}, fmt.Errorf("%w: platform fee output amount mismatch", ErrInvalidSignedTx)
+		}
+		_, addrsPF, _, err := txscript.ExtractPkScriptAddrs(msgTx.TxOut[nextOutIdx].PkScript, params)
+		if err != nil || len(addrsPF) == 0 || addrsPF[0].EncodeAddress() != wd.PlatformFeeAddress {
+			return repository.WithdrawalRecord{}, fmt.Errorf("%w: platform fee output address mismatch", ErrInvalidSignedTx)
+		}
+		nextOutIdx++
+	}
+
 	// Verify optional change output matches prepared change address & sats
 	if wd.ChangeSats >= DustThresholdSats && wd.ChangeAddress != "" {
-		if len(msgTx.TxOut) < 2 || msgTx.TxOut[1].Value != wd.ChangeSats {
+		if len(msgTx.TxOut) <= nextOutIdx || msgTx.TxOut[nextOutIdx].Value != wd.ChangeSats {
 			return repository.WithdrawalRecord{}, fmt.Errorf("%w: change output amount mismatch", ErrInvalidSignedTx)
 		}
-		_, addrs1, _, err := txscript.ExtractPkScriptAddrs(msgTx.TxOut[1].PkScript, params)
+		_, addrs1, _, err := txscript.ExtractPkScriptAddrs(msgTx.TxOut[nextOutIdx].PkScript, params)
 		if err != nil || len(addrs1) == 0 || addrs1[0].EncodeAddress() != wd.ChangeAddress {
 			return repository.WithdrawalRecord{}, fmt.Errorf("%w: change output address mismatch", ErrInvalidSignedTx)
 		}
+		nextOutIdx++
+	}
+
+	if len(msgTx.TxOut) != nextOutIdx {
+		return repository.WithdrawalRecord{}, fmt.Errorf("%w: unexpected extra transaction output", ErrInvalidSignedTx)
 	}
 
 	accept, err := s.rpc.TestMempoolAccept(ctx, cleanedHex)

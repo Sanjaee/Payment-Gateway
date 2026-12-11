@@ -98,6 +98,8 @@ type WalletBalances struct {
 	UTXOCount           int   `json:"utxo_count"`
 }
 
+var ErrWalletImmutable = errors.New("wallet master fingerprint and account xpub are immutable once registered")
+
 func (r *Repository) RegisterWallet(ctx context.Context, in RegisterWalletInput) (WalletSummary, error) {
 	if in.MnemonicWordCount != 12 && in.MnemonicWordCount != 24 {
 		in.MnemonicWordCount = 12
@@ -111,6 +113,35 @@ func (r *Repository) RegisterWallet(ctx context.Context, in RegisterWalletInput)
 		return WalletSummary{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	var existingWalletID uuid.UUID
+	var existingFP string
+	err = tx.QueryRow(ctx, `
+		SELECT id, master_fingerprint
+		FROM wallets
+		WHERE user_id = $1 AND network = $2
+		FOR UPDATE
+	`, in.UserID, in.Network).Scan(&existingWalletID, &existingFP)
+	if err == nil {
+		if !strings.EqualFold(strings.TrimSpace(existingFP), strings.TrimSpace(in.MasterFingerprint)) {
+			return WalletSummary{}, ErrWalletImmutable
+		}
+		for _, acct := range in.Accounts {
+			var existingXpub string
+			aErr := tx.QueryRow(ctx, `
+				SELECT account_xpub
+				FROM wallet_accounts
+				WHERE wallet_id = $1 AND purpose = $2 AND account_index = $3
+			`, existingWalletID, acct.Purpose, acct.AccountIndex).Scan(&existingXpub)
+			if aErr == nil && strings.TrimSpace(existingXpub) != strings.TrimSpace(acct.AccountXpub) {
+				return WalletSummary{}, ErrWalletImmutable
+			} else if aErr != nil && !errors.Is(aErr, pgx.ErrNoRows) {
+				return WalletSummary{}, aErr
+			}
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return WalletSummary{}, err
+	}
 
 	var walletID uuid.UUID
 	var createdAt time.Time
@@ -189,7 +220,11 @@ func ensureAccountAddressRangeTx(
 		role = "change"
 	}
 	for i := startIdx; i <= endIdx; i++ {
-		derived, err := address.DeriveAddress(purpose, accountXpub, network, chain, uint32(i))
+		safeIdx, idxErr := address.SafeBIP32Index(i)
+		if idxErr != nil {
+			return idxErr
+		}
+		derived, err := address.DeriveAddress(purpose, accountXpub, network, chain, safeIdx)
 		if err != nil {
 			return err
 		}

@@ -8,6 +8,7 @@ apps/web/playwright-report/
 services/api/api.exe
 services/api/listener.exe
 graphify-out/
+*.tsbuildinfo
 
 # Local environment secrets
 deployments/*/.env

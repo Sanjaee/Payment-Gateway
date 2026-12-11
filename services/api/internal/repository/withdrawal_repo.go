@@ -3,10 +3,12 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"btc-gateway/api/internal/address"
 	"btc-gateway/api/internal/security"
 
 	"github.com/google/uuid"
@@ -36,6 +38,10 @@ type WithdrawalRecord struct {
 	AmountSats         int64             `json:"amount_sats"`
 	FeeSats            int64             `json:"fee_sats"`
 	FeeRateSatVB       int               `json:"fee_rate_sat_vb"`
+	PlatformFeeSats    int64             `json:"platform_fee_sats"`
+	PlatformFeeAddress string            `json:"platform_fee_address"`
+	PlatformFeeIndex   *int              `json:"platform_fee_index"`
+	PlatformFeeBPS     int               `json:"platform_fee_bps"`
 	ChangeAddress      string            `json:"change_address"`
 	ChangeIndex        *int              `json:"change_index"`
 	ChangeSats         int64             `json:"change_sats"`
@@ -60,6 +66,16 @@ func (r *Repository) ListSpendableUTXOs(ctx context.Context, walletID uuid.UUID,
 		  AND u.network = $2
 		  AND u.is_spent = FALSE
 		  AND u.confirmations >= 1
+		  AND NOT EXISTS (
+		    SELECT 1
+		    FROM withdrawals wd, jsonb_array_elements(wd.selected_utxos) AS elem
+		    WHERE wd.wallet_id = u.wallet_id
+		      AND wd.network = u.network
+		      AND wd.status = 'pending_signature'
+		      AND wd.created_at > NOW() - INTERVAL '15 minutes'
+		      AND elem->>'txid' = u.txid
+		      AND (elem->>'vout')::int = u.vout
+		  )
 		ORDER BY u.amount_sats DESC
 	`, walletID, network)
 	if err != nil {
@@ -128,6 +144,156 @@ func (r *Repository) AllocateChangeAddress(ctx context.Context, walletID uuid.UU
 	return addr, nextIntIdx, nil
 }
 
+// ExpireStalePendingWithdrawals cancels stale unsigned withdrawals older than maxAge so reserved UTXOs and treasury indices are released.
+func (r *Repository) ExpireStalePendingWithdrawals(ctx context.Context, walletID uuid.UUID, network string, maxAge time.Duration) error {
+	if maxAge <= 0 {
+		maxAge = 15 * time.Minute
+	}
+	cutoff := time.Now().UTC().Add(-maxAge)
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var expiredIDs []uuid.UUID
+	rows, err := tx.Query(ctx, `
+		UPDATE withdrawals
+		SET status = 'cancelled', updated_at = NOW()
+		WHERE wallet_id = $1
+		  AND network = $2
+		  AND status = 'pending_signature'
+		  AND created_at <= $3
+		RETURNING id
+	`, walletID, network, cutoff)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id uuid.UUID
+		if rows.Scan(&id) == nil {
+			expiredIDs = append(expiredIDs, id)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	if len(expiredIDs) > 0 {
+		if _, err := tx.Exec(ctx, `
+			UPDATE platform_fee_records
+			SET status = 'cancelled', updated_at = NOW()
+			WHERE withdrawal_id = ANY($1) AND status = 'pending_signature'
+		`, expiredIDs); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit(ctx)
+}
+
+// CountActivePendingWithdrawals returns the count of active pending_signature withdrawals within the 15-minute TTL window.
+func (r *Repository) CountActivePendingWithdrawals(ctx context.Context, walletID uuid.UUID, network string) (int, error) {
+	var count int
+	err := r.pool.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM withdrawals
+		WHERE wallet_id = $1
+		  AND network = $2
+		  AND status = 'pending_signature'
+		  AND created_at > NOW() - INTERVAL '15 minutes'
+	`, walletID, network).Scan(&count)
+	return count, err
+}
+
+// AllocatePlatformTreasuryAddress atomically assigns and derives the next unused BIP84 external address from the platform's watch-only treasury xpub/tpub.
+func (r *Repository) AllocatePlatformTreasuryAddress(ctx context.Context, network, treasuryXpub string) (string, int, error) {
+	cleanedXpub := strings.TrimSpace(treasuryXpub)
+	if cleanedXpub == "" {
+		return "", 0, fmt.Errorf("platform treasury xpub is not configured")
+	}
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO platform_treasury_state (network, treasury_xpub, next_index)
+		VALUES ($1, $2, 0)
+		ON CONFLICT (network) DO NOTHING
+	`, network, cleanedXpub); err != nil {
+		return "", 0, err
+	}
+
+	var storedXpub string
+	var nextIdx int
+	err = tx.QueryRow(ctx, `
+		SELECT treasury_xpub, next_index
+		FROM platform_treasury_state
+		WHERE network = $1
+		FOR UPDATE
+	`, network).Scan(&storedXpub, &nextIdx)
+	if err != nil {
+		return "", 0, err
+	}
+
+	if storedXpub != "" && storedXpub != cleanedXpub {
+		nextIdx = 0
+	} else {
+		var recycledIdx int
+		var recycledAddr string
+		recycleErr := tx.QueryRow(ctx, `
+			SELECT p.derivation_index, p.treasury_address
+			FROM platform_fee_records p
+			WHERE p.network = $1
+			  AND p.status IN ('cancelled', 'failed')
+			  AND NOT EXISTS (
+			    SELECT 1 FROM platform_fee_records p2
+			    WHERE p2.network = p.network
+			      AND p2.derivation_index = p.derivation_index
+			      AND p2.status IN ('pending_signature', 'broadcast', 'confirming', 'confirmed')
+			  )
+			ORDER BY p.derivation_index ASC
+			LIMIT 1
+		`, network).Scan(&recycledIdx, &recycledAddr)
+		if recycleErr == nil {
+			if idx32, idxErr := address.SafeBIP32Index(recycledIdx); idxErr == nil {
+				if derived, dErr := address.DeriveBIP84Address(cleanedXpub, network, "external", idx32); dErr == nil && derived.Address == recycledAddr {
+					if err := tx.Commit(ctx); err != nil {
+						return "", 0, err
+					}
+					return derived.Address, recycledIdx, nil
+				}
+			}
+		}
+	}
+
+	safeIdx, err := address.SafeBIP32Index(nextIdx)
+	if err != nil {
+		return "", 0, fmt.Errorf("platform treasury index invalid: %w", err)
+	}
+	derived, err := address.DeriveBIP84Address(cleanedXpub, network, "external", safeIdx)
+	if err != nil {
+		return "", 0, fmt.Errorf("derive platform treasury address: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE platform_treasury_state
+		SET treasury_xpub = $2, next_index = $3, updated_at = NOW()
+		WHERE network = $1
+	`, network, cleanedXpub, nextIdx+1); err != nil {
+		return "", 0, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return "", 0, err
+	}
+	return derived.Address, nextIdx, nil
+}
+
 func (r *Repository) CreateWithdrawalRecord(ctx context.Context, rec WithdrawalRecord, apiKeyID *uuid.UUID) (WithdrawalRecord, error) {
 	pubID, err := security.GenerateRandomToken("wd_", 10)
 	if err != nil {
@@ -142,17 +308,46 @@ func (r *Repository) CreateWithdrawalRecord(ctx context.Context, rec WithdrawalR
 		rec.Status = "pending_signature"
 	}
 
-	err = r.pool.QueryRow(ctx, `
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return WithdrawalRecord{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	err = tx.QueryRow(ctx, `
 		INSERT INTO withdrawals (
 			public_id, merchant_id, wallet_id, network, destination_address,
-			amount_sats, fee_sats, fee_rate_sat_vb, change_address, change_index, change_sats,
+			amount_sats, fee_sats, fee_rate_sat_vb,
+			platform_fee_sats, platform_fee_address, platform_fee_index, platform_fee_bps,
+			change_address, change_index, change_sats,
 			unsigned_psbt_base64, selected_utxos, status, requested_via_api_key_id
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
 		RETURNING id, created_at
 	`, rec.PublicID, rec.MerchantID, rec.WalletID, rec.Network, strings.TrimSpace(rec.DestinationAddress),
-		rec.AmountSats, rec.FeeSats, rec.FeeRateSatVB, rec.ChangeAddress, rec.ChangeIndex, rec.ChangeSats,
+		rec.AmountSats, rec.FeeSats, rec.FeeRateSatVB,
+		rec.PlatformFeeSats, rec.PlatformFeeAddress, rec.PlatformFeeIndex, rec.PlatformFeeBPS,
+		rec.ChangeAddress, rec.ChangeIndex, rec.ChangeSats,
 		rec.UnsignedPSBTBase64, utxosJSON, rec.Status, apiKeyID).Scan(&rec.ID, &rec.CreatedAt)
-	return rec, err
+	if err != nil {
+		return WithdrawalRecord{}, err
+	}
+
+	if rec.PlatformFeeSats > 0 && rec.PlatformFeeAddress != "" && rec.PlatformFeeIndex != nil {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO platform_fee_records (
+				network, withdrawal_id, withdrawal_public_id, merchant_id,
+				fee_bps, withdrawal_amount_sats, fee_sats, treasury_address, derivation_index, status
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending_signature')
+		`, rec.Network, rec.ID, rec.PublicID, rec.MerchantID,
+			rec.PlatformFeeBPS, rec.AmountSats, rec.PlatformFeeSats, rec.PlatformFeeAddress, *rec.PlatformFeeIndex); err != nil {
+			return WithdrawalRecord{}, fmt.Errorf("insert platform fee record: %w", err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return WithdrawalRecord{}, err
+	}
+	return rec, nil
 }
 
 func (r *Repository) GetWithdrawalByPublicID(ctx context.Context, merchantID uuid.UUID, publicID string) (WithdrawalRecord, error) {
@@ -160,13 +355,17 @@ func (r *Repository) GetWithdrawalByPublicID(ctx context.Context, merchantID uui
 	var utxosRaw []byte
 	err := r.pool.QueryRow(ctx, `
 		SELECT id, public_id, merchant_id, wallet_id, network, destination_address,
-		       amount_sats, fee_sats, fee_rate_sat_vb, change_address, change_index, change_sats,
+		       amount_sats, fee_sats, fee_rate_sat_vb,
+		       platform_fee_sats, platform_fee_address, platform_fee_index, platform_fee_bps,
+		       change_address, change_index, change_sats,
 		       unsigned_psbt_base64, selected_utxos, txid, status, confirmations, created_at, broadcast_at, confirmed_at
 		FROM withdrawals
 		WHERE public_id = $1 AND merchant_id = $2
 	`, publicID, merchantID).Scan(
 		&rec.ID, &rec.PublicID, &rec.MerchantID, &rec.WalletID, &rec.Network, &rec.DestinationAddress,
-		&rec.AmountSats, &rec.FeeSats, &rec.FeeRateSatVB, &rec.ChangeAddress, &rec.ChangeIndex, &rec.ChangeSats,
+		&rec.AmountSats, &rec.FeeSats, &rec.FeeRateSatVB,
+		&rec.PlatformFeeSats, &rec.PlatformFeeAddress, &rec.PlatformFeeIndex, &rec.PlatformFeeBPS,
+		&rec.ChangeAddress, &rec.ChangeIndex, &rec.ChangeSats,
 		&rec.UnsignedPSBTBase64, &utxosRaw, &rec.TxID, &rec.Status, &rec.Confirmations, &rec.CreatedAt, &rec.BroadcastAt, &rec.ConfirmedAt,
 	)
 	if err != nil {
@@ -182,7 +381,9 @@ func (r *Repository) ListWithdrawals(ctx context.Context, merchantID uuid.UUID, 
 	}
 	rows, err := r.pool.Query(ctx, `
 		SELECT id, public_id, merchant_id, wallet_id, network, destination_address,
-		       amount_sats, fee_sats, fee_rate_sat_vb, change_address, change_index, change_sats,
+		       amount_sats, fee_sats, fee_rate_sat_vb,
+		       platform_fee_sats, platform_fee_address, platform_fee_index, platform_fee_bps,
+		       change_address, change_index, change_sats,
 		       unsigned_psbt_base64, selected_utxos, txid, status, confirmations, created_at, broadcast_at, confirmed_at
 		FROM withdrawals
 		WHERE merchant_id = $1 AND network = $2
@@ -200,7 +401,9 @@ func (r *Repository) ListWithdrawals(ctx context.Context, merchantID uuid.UUID, 
 		var utxosRaw []byte
 		if err := rows.Scan(
 			&rec.ID, &rec.PublicID, &rec.MerchantID, &rec.WalletID, &rec.Network, &rec.DestinationAddress,
-			&rec.AmountSats, &rec.FeeSats, &rec.FeeRateSatVB, &rec.ChangeAddress, &rec.ChangeIndex, &rec.ChangeSats,
+			&rec.AmountSats, &rec.FeeSats, &rec.FeeRateSatVB,
+			&rec.PlatformFeeSats, &rec.PlatformFeeAddress, &rec.PlatformFeeIndex, &rec.PlatformFeeBPS,
+			&rec.ChangeAddress, &rec.ChangeIndex, &rec.ChangeSats,
 			&rec.UnsignedPSBTBase64, &utxosRaw, &rec.TxID, &rec.Status, &rec.Confirmations, &rec.CreatedAt, &rec.BroadcastAt, &rec.ConfirmedAt,
 		); err != nil {
 			return nil, err
@@ -225,15 +428,23 @@ func (r *Repository) MarkWithdrawalBroadcast(
 
 	var wid uuid.UUID
 	var dest string
-	var amt, fee int64
+	var amt, fee, pFee int64
 	err = tx.QueryRow(ctx, `
 		UPDATE withdrawals
 		SET status = 'broadcast', txid = $3, signed_tx_hex = $4, broadcast_at = NOW(), updated_at = NOW()
 		WHERE public_id = $1 AND merchant_id = $2 AND status = 'pending_signature'
-		RETURNING id, destination_address, amount_sats, fee_sats
-	`, publicID, merchantID, txid, signedHex).Scan(&wid, &dest, &amt, &fee)
+		RETURNING id, destination_address, amount_sats, fee_sats, platform_fee_sats
+	`, publicID, merchantID, txid, signedHex).Scan(&wid, &dest, &amt, &fee, &pFee)
 	if err != nil {
 		return WithdrawalRecord{}, fmt.Errorf("update withdrawal broadcast: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE platform_fee_records
+		SET status = 'broadcast', txid = $2, broadcast_at = NOW(), updated_at = NOW()
+		WHERE withdrawal_id = $1
+	`, wid, txid); err != nil {
+		return WithdrawalRecord{}, fmt.Errorf("update platform fee broadcast: %w", err)
 	}
 
 	if err := EnqueueWebhookEventTx(ctx, tx, merchantID, network, "withdrawal.broadcast", publicID, map[string]any{
@@ -242,6 +453,7 @@ func (r *Repository) MarkWithdrawalBroadcast(
 		"destination_address": dest,
 		"amount_sats":         amt,
 		"fee_sats":            fee,
+		"platform_fee_sats":   pFee,
 		"status":              "broadcast",
 	}); err != nil {
 		return WithdrawalRecord{}, err
@@ -258,7 +470,7 @@ func (r *Repository) MarkWithdrawalBroadcast(
 		ResourceID:   publicID,
 		IPAddress:    ipAddress,
 		UserAgent:    userAgent,
-		Metadata:     map[string]any{"txid": txid, "amount_sats": amt, "fee_sats": fee},
+		Metadata:     map[string]any{"txid": txid, "amount_sats": amt, "fee_sats": fee, "platform_fee_sats": pFee},
 	})
 
 	if err := tx.Commit(ctx); err != nil {
@@ -268,15 +480,30 @@ func (r *Repository) MarkWithdrawalBroadcast(
 }
 
 func (r *Repository) CancelWithdrawal(ctx context.Context, merchantID uuid.UUID, publicID string) error {
-	res, err := r.pool.Exec(ctx, `
-		UPDATE withdrawals SET status = 'cancelled', updated_at = NOW()
-		WHERE public_id = $1 AND merchant_id = $2 AND status = 'pending_signature'
-	`, publicID, merchantID)
+	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	if res.RowsAffected() == 0 {
-		return pgx.ErrNoRows
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var wid uuid.UUID
+	err = tx.QueryRow(ctx, `
+		UPDATE withdrawals SET status = 'cancelled', updated_at = NOW()
+		WHERE public_id = $1 AND merchant_id = $2 AND status = 'pending_signature'
+		RETURNING id
+	`, publicID, merchantID).Scan(&wid)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return pgx.ErrNoRows
+		}
+		return err
 	}
-	return nil
+
+	_, _ = tx.Exec(ctx, `
+		UPDATE platform_fee_records
+		SET status = 'cancelled', updated_at = NOW()
+		WHERE withdrawal_id = $1 AND status = 'pending_signature'
+	`, wid)
+
+	return tx.Commit(ctx)
 }

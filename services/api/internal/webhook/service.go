@@ -65,12 +65,23 @@ type Worker struct {
 	logger     *slog.Logger
 }
 
-func NewWorker(repo *repository.Repository, encKey string, logger *slog.Logger) *Worker {
+func NewWorker(repo *repository.Repository, encKey, network string, logger *slog.Logger) *Worker {
+	allowPrivate := network == "regtest"
 	return &Worker{
 		repo:   repo,
 		encKey: encKey,
 		httpClient: &http.Client{
 			Timeout: 10 * time.Second,
+			Transport: &http.Transport{
+				DialContext:           security.SafeDialContext(allowPrivate),
+				MaxIdleConns:          32,
+				IdleConnTimeout:       30 * time.Second,
+				TLSHandshakeTimeout:   5 * time.Second,
+				ExpectContinueTimeout: 1 * time.Second,
+			},
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
 		logger: logger,
 	}
@@ -133,7 +144,7 @@ func (w *Worker) deliverOne(ctx context.Context, item repository.PendingWebhookD
 	}
 	defer resp.Body.Close()
 
-	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	statusCode := resp.StatusCode
 	delivered := statusCode >= 200 && statusCode < 300
 	nextAt := time.Now().UTC().Add(backoffDuration(attempt))
@@ -141,7 +152,8 @@ func (w *Worker) deliverOne(ctx context.Context, item repository.PendingWebhookD
 	if !delivered {
 		errMsg = fmt.Sprintf("remote returned HTTP %d", statusCode)
 	}
-	_ = w.repo.UpdateWebhookDeliveryResult(ctx, item.DeliveryID, delivered, attempt, item.MaxAttempts, nextAt, &statusCode, string(bodyBytes), errMsg)
+	summary := fmt.Sprintf("HTTP %d", statusCode)
+	_ = w.repo.UpdateWebhookDeliveryResult(ctx, item.DeliveryID, delivered, attempt, item.MaxAttempts, nextAt, &statusCode, summary, errMsg)
 }
 
 func backoffDuration(attempt int) time.Duration {

@@ -67,11 +67,13 @@ test('Full non-custodial BTC Gateway Regtest E2E flow', async ({ page, browser }
   await page.click('button:has-text("Complete Non-Custodial Setup")');
   await page.waitForURL('**/dashboard');
 
-  // 3. Configure White-Label Branding
-  await page.goto('/white-label');
+  // 3. Configure Invoice Branding Settings inside /invoices
+  await page.goto('/invoices');
+  await page.click('button:has-text("Invoice Branding & Settings")');
   await page.locator('input').nth(1).fill('Acme Bitcoin Store');
   await page.click('button:has-text("Save Branding")');
-  await expect(page.locator('text=White-label settings saved.')).toBeVisible();
+  await expect(page.locator('text=Invoice branding settings saved.')).toBeVisible();
+  await page.click('button:has-text("Invoices")');
 
   // 4. Create API Key & check Developers portal
   await page.goto('/api-keys');
@@ -83,10 +85,10 @@ test('Full non-custodial BTC Gateway Regtest E2E flow', async ({ page, browser }
   await page.goto('/developers');
   await expect(page.locator('h1:has-text("Developer Portal")')).toBeVisible();
 
-  // 5. Create Invoice & pay via Unauthenticated Hosted White-Label Checkout
+  // 5. Create Invoice & pay via Unauthenticated Hosted Invoice Page (/checkout/inv_...)
   await page.goto('/invoices');
   await page.click('button:has-text("Create Invoice")');
-  const checkoutLink = page.locator('a:has-text("Open Hosted Checkout")');
+  const checkoutLink = page.locator('a:has-text("Open Invoice")');
   await expect(checkoutLink).toBeVisible();
   const checkoutHref = await checkoutLink.getAttribute('href');
   expect(checkoutHref).toContain('/checkout/inv_');
@@ -104,11 +106,11 @@ test('Full non-custodial BTC Gateway Regtest E2E flow', async ({ page, browser }
   await expect(guestPage.locator('text=Payment Confirmed')).toBeVisible();
   await guestCtx.close();
 
-  // 6. Verify balance updated on Dashboard and perform Non-Custodial PSBT Withdrawal
+  // 6. Verify balance updated on Dashboard and perform Non-Custodial PSBT Withdrawal via Withdraw Popup
   await page.goto('/dashboard');
   await expect(page.locator('[data-testid="total-btc-balance"]')).not.toHaveText('0.00000000 BTC');
 
-  await page.goto('/withdrawals');
+  await page.click('button:has-text("Withdraw")');
   await page.fill('#wd-dest', TEST_REG_DEST);
   await page.fill('#wd-amt', '0.00002000');
   await page.click('button:has-text("Prepare Unsigned PSBT")');
@@ -119,13 +121,14 @@ test('Full non-custodial BTC Gateway Regtest E2E flow', async ({ page, browser }
   await page.click('button:has-text("Sign Locally & Broadcast")');
   await expect(page.locator('text=Withdrawal broadcast!')).toBeVisible();
 
-  // Mine 1 block on Dashboard (wait for /api/v1/regtest/mine response) and verify withdrawal confirmed
+  // Mine 1 block on Dashboard (wait for /api/v1/regtest/mine response) and verify withdrawal confirmed in popup
+  await page.click('button[aria-label="Close"], div.fixed button:has(svg)');
   await page.goto('/dashboard');
   await Promise.all([
     page.waitForResponse((resp) => resp.url().includes('/api/v1/regtest/mine') && resp.status() === 200),
     page.click('button:has-text("Mine 1 Regtest Block")')
   ]);
-  await page.goto('/withdrawals');
+  await page.click('button:has-text("Withdraw")');
   await expect(page.locator('text=confirmed').first()).toBeVisible();
 
   expect(leakedSecrets).toEqual([]);

@@ -223,6 +223,8 @@ func (s *Scanner) SyncToTip(ctx context.Context) error {
 						"block_height": height,
 						"block_hash":   blkVerbose.Hash,
 						"status":       imp.Status,
+						"direction":    imp.Direction,
+						"amount_sats":  imp.AmountSats,
 					},
 				})
 			}
@@ -407,6 +409,8 @@ func (s *Scanner) ProcessRawTxBytes(ctx context.Context, rawBytes []byte) error 
 				"txid":          txid,
 				"status":        "mempool",
 				"confirmations": 0,
+				"direction":     imp.Direction,
+				"amount_sats":   imp.AmountSats,
 			},
 		})
 		if imp.InvoicePublicID != "" {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"btc-gateway/api/internal/invoice"
 	"btc-gateway/api/internal/rates"
 	"btc-gateway/api/internal/repository"
+	"btc-gateway/api/internal/security"
 	"btc-gateway/api/internal/withdrawal"
 
 	"github.com/go-chi/chi/v5"
@@ -32,10 +34,12 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 				writeError(w, http.StatusConflict, "idempotency_conflict", "Idempotency-Key reused with a different request payload")
 				return
 			}
-			w.Header().Set("Content-Type", "application/json")
+			if !json.Valid(storedBody) {
+				s.writeInternalError(w, r, "idempotency_corrupt", errors.New("invalid stored idempotency payload"))
+				return
+			}
 			w.Header().Set("X-Idempotency-Replayed", "true")
-			w.WriteHeader(storedStatus)
-			_, _ = w.Write(storedBody)
+			writeJSON(w, storedStatus, json.RawMessage(storedBody))
 			return
 		}
 	}
@@ -44,6 +48,8 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 		ExternalID  string          `json:"external_id"`
 		Amount      json.RawMessage `json:"amount"`
 		Currency    string          `json:"currency"`
+		Mode        string          `json:"mode"`
+		WhiteLabel  bool            `json:"white_label"`
 		Description string          `json:"description"`
 		ScriptType  string          `json:"script_type"`
 		SuccessURL  string          `json:"success_url"`
@@ -53,6 +59,17 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode != "" && mode != "invoice" && mode != "whitelabel" {
+		writeError(w, http.StatusBadRequest, "invalid_mode", "mode must be 'invoice' or 'whitelabel'")
+		return
+	}
+	isWhiteLabel := req.WhiteLabel || mode == "whitelabel"
+	if isWhiteLabel {
+		mode = "whitelabel"
+	} else {
+		mode = "invoice"
 	}
 	amtStr := strings.Trim(strings.TrimSpace(string(req.Amount)), `"`)
 	if amtStr == "" || amtStr == "null" {
@@ -84,6 +101,7 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 	resp := map[string]any{
 		"id":             rec.PublicID,
 		"external_id":    rec.ExternalID,
+		"mode":           mode,
 		"status":         rec.Status,
 		"btc_amount":     rec.BTCAmount,
 		"required_sats":  rec.RequiredSats,
@@ -96,9 +114,13 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 		"overpaid_btc":   "0.00000000",
 		"btc_address":    rec.DepositAddress,
 		"script_type":    rec.ScriptType,
-		"checkout_url":   rec.CheckoutURL,
 		"expires_at":     rec.ExpiresAt.UTC().Format(time.RFC3339),
 		"created_at":     rec.CreatedAt.UTC().Format(time.RFC3339),
+	}
+	if isWhiteLabel {
+		resp["qr"] = rec.QR
+	} else {
+		resp["invoice_url"] = rec.InvoiceURL
 	}
 	if idemKey != "" {
 		if bodyBytes, mErr := json.Marshal(resp); mErr == nil {
@@ -113,7 +135,7 @@ func (s *Server) handleGatewayListInvoices(w http.ResponseWriter, r *http.Reques
 	status := r.URL.Query().Get("status")
 	list, err := s.repo.ListInvoices(r.Context(), apiKey.MerchantID, s.cfg.Network, status, 50)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "list_invoices_failed", err.Error())
+		s.writeInternalError(w, r, "list_invoices_failed", err)
 		return
 	}
 	if list == nil {
@@ -130,6 +152,14 @@ func (s *Server) handleGatewayGetInvoice(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusNotFound, "invoice_not_found", "Invoice not found")
 		return
 	}
+	isWL := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("mode")), "whitelabel") ||
+		strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("white_label")), "true")
+	rec.CheckoutURL = ""
+	if isWL {
+		rec.InvoiceURL = ""
+	} else {
+		rec.QR = ""
+	}
 	writeJSON(w, http.StatusOK, rec)
 }
 
@@ -142,7 +172,7 @@ func (s *Server) handleGatewayListTransactions(w http.ResponseWriter, r *http.Re
 	}
 	txs, err := s.repo.ListWalletTransactions(r.Context(), wallet.ID, s.cfg.Network, 50)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "transactions_error", err.Error())
+		s.writeInternalError(w, r, "transactions_error", err)
 		return
 	}
 	if txs == nil {
@@ -160,7 +190,7 @@ func (s *Server) handleGatewayGetBalance(w http.ResponseWriter, r *http.Request)
 	}
 	b, err := s.repo.GetWalletBalances(r.Context(), wallet.ID, s.cfg.Network)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "balance_error", err.Error())
+		s.writeInternalError(w, r, "balance_error", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -180,7 +210,7 @@ func (s *Server) handleGatewayListWebhooks(w http.ResponseWriter, r *http.Reques
 	apiKey, _ := apiKeyFromContext(r.Context())
 	eps, err := s.repo.ListWebhookEndpoints(r.Context(), apiKey.MerchantID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "webhooks_error", err.Error())
+		s.writeInternalError(w, r, "webhooks_error", err)
 		return
 	}
 	if eps == nil {
@@ -200,8 +230,8 @@ func (s *Server) handleGatewayCreateWebhook(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	if !strings.HasPrefix(req.URL, "http://") && !strings.HasPrefix(req.URL, "https://") {
-		writeError(w, http.StatusBadRequest, "invalid_url", "Webhook URL must start with http:// or https://")
+	if err := security.ValidateWebhookURL(req.URL, s.cfg.Network); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_url", err.Error())
 		return
 	}
 	ep, secret, err := s.repo.CreateWebhookEndpoint(r.Context(), apiKey.UserID, apiKey.MerchantID, s.cfg.Network, req.URL, req.Description, req.Events, s.cfg.WebhookEncKey)
@@ -261,7 +291,13 @@ func (s *Server) handleGatewayRequestWithdrawal(w http.ResponseWriter, r *http.R
 		RequestedByAPIKey:  &apiKey.ID,
 	})
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "withdrawal_request_failed", fmt.Sprintf("Could not prepare non-custodial PSBT: %v", err))
+		status := http.StatusBadRequest
+		code := "withdrawal_request_failed"
+		if errors.Is(err, withdrawal.ErrTooManyPendingWithdrawals) {
+			status = http.StatusTooManyRequests
+			code = "too_many_pending_withdrawals"
+		}
+		writeError(w, status, code, fmt.Sprintf("Could not prepare non-custodial PSBT: %v", err))
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{

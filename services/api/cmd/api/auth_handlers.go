@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/hmac"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"btc-gateway/api/internal/auth"
 	"btc-gateway/api/internal/rates"
 	"btc-gateway/api/internal/repository"
+	"btc-gateway/api/internal/security"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -93,20 +95,16 @@ func (s *Server) handleGoogleStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rawState, _ := json.Marshal(st)
-	http.SetCookie(w, &http.Cookie{
-		Name:     auth.OAuthStateCookieName,
-		Value:    base64.RawURLEncoding.EncodeToString(rawState),
-		Path:     "/",
-		MaxAge:   300,
-		HttpOnly: true,
-		Secure:   s.isHTTPS(r),
-		SameSite: http.SameSiteLaxMode,
-	})
+	encodedPayload := base64.RawURLEncoding.EncodeToString(rawState)
+	sig := security.SignHMACSHA256(s.cfg.SessionSecret, encodedPayload)
+	auth.SetCookieWithTransportSecurity(w, auth.OAuthStateCookieName, encodedPayload+"."+sig, "/", time.Time{}, 300, s.isHTTPS(r))
 	authURL := auth.BuildGoogleAuthURL(s.cfg.GoogleClientID, s.cfg.GoogleRedirectURL, st.State, challenge)
 	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
 func (s *Server) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
+	auth.SetCookieWithTransportSecurity(w, auth.OAuthStateCookieName, "", "/", time.Time{}, -1, s.isHTTPS(r))
+
 	code := r.URL.Query().Get("code")
 	state := r.URL.Query().Get("state")
 	if code == "" || state == "" {
@@ -119,7 +117,17 @@ func (s *Server) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login?error=oauth_state_expired", http.StatusFound)
 		return
 	}
-	rawStateBytes, err := base64.RawURLEncoding.DecodeString(cookie.Value)
+	parts := strings.SplitN(cookie.Value, ".", 2)
+	if len(parts) != 2 {
+		http.Redirect(w, r, "/login?error=oauth_state_invalid", http.StatusFound)
+		return
+	}
+	expectedSig := security.SignHMACSHA256(s.cfg.SessionSecret, parts[0])
+	if !hmac.Equal([]byte(parts[1]), []byte(expectedSig)) {
+		http.Redirect(w, r, "/login?error=oauth_state_invalid", http.StatusFound)
+		return
+	}
+	rawStateBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
 		http.Redirect(w, r, "/login?error=oauth_state_invalid", http.StatusFound)
 		return
@@ -179,7 +187,7 @@ func (s *Server) handleGoogleRegtestLogin(w http.ResponseWriter, r *http.Request
 	}
 	sessUser, rawToken, expiresAt, err := s.repo.UpsertGoogleUserAndSession(r.Context(), s.cfg.Network, ident, s.clientIPString(r), r.UserAgent())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "login_failed", err.Error())
+		s.writeInternalError(w, r, "login_failed", err)
 		return
 	}
 	auth.SetSessionCookie(w, rawToken, s.isHTTPS(r), expiresAt)
@@ -217,6 +225,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		"has_wallet": walletErr == nil,
 		"wallet":     walletPtr,
 		"network":    s.cfg.Network,
+		"is_admin":   s.cfg.IsAdminEmail(u.Email),
 	})
 }
 
@@ -231,7 +240,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.SessionUserFromContext(r.Context())
 	sessions, err := s.repo.ListUserSessions(r.Context(), u.UserID, u.SessionID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "sessions_error", err.Error())
+		s.writeInternalError(w, r, "sessions_error", err)
 		return
 	}
 	if sessions == nil {

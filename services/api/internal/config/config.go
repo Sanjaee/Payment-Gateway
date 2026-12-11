@@ -6,6 +6,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"btc-gateway/api/internal/address"
 )
 
 type Config struct {
@@ -30,9 +32,14 @@ type Config struct {
 	WebhookEncKey      string
 	TrustedProxyCIDRs  []*net.IPNet
 	ExchangeRateMode   string
-	OtelEndpoint       string
-	ScannerPollSeconds int
-	MigrationsDir      string
+	OtelEndpoint         string
+	ScannerPollSeconds   int
+	MigrationsDir        string
+	PlatformFeeBPS          int
+	PlatformTreasuryXpub    string
+	PlatformFeeMinSats      int64
+	MaxSingleWithdrawalSats int64
+	AdminEmails             []string
 }
 
 func Load() (Config, error) {
@@ -79,6 +86,38 @@ func Load() (Config, error) {
 		rateMode = "hybrid"
 	}
 
+	platformFeeBPS, err := strconv.Atoi(getEnv("PLATFORM_FEE_BPS", "0"))
+	if err != nil || platformFeeBPS < 0 || platformFeeBPS > 1000 {
+		return Config{}, fmt.Errorf("invalid PLATFORM_FEE_BPS %q: must be integer 0..1000", getEnv("PLATFORM_FEE_BPS", "0"))
+	}
+	platformTreasuryXpub := strings.TrimSpace(getEnv("PLATFORM_TREASURY_XPUB", ""))
+	if platformFeeBPS > 0 && platformTreasuryXpub == "" {
+		return Config{}, fmt.Errorf("PLATFORM_TREASURY_XPUB is required when PLATFORM_FEE_BPS > 0")
+	}
+	if platformTreasuryXpub != "" {
+		if _, err := address.DeriveBIP84Address(platformTreasuryXpub, network, "external", 0); err != nil {
+			return Config{}, fmt.Errorf("invalid PLATFORM_TREASURY_XPUB for %s (watch-only BIP84 xpub/tpub required): %w", network, err)
+		}
+	}
+
+	platformFeeMinSats, err := strconv.ParseInt(getEnv("PLATFORM_FEE_MIN_SATS", "546"), 10, 64)
+	if err != nil || platformFeeMinSats < 546 {
+		platformFeeMinSats = 546
+	}
+
+	maxSingleWithdrawalSats, err := strconv.ParseInt(getEnv("MAX_SINGLE_WITHDRAWAL_SATS", "0"), 10, 64)
+	if err != nil || maxSingleWithdrawalSats < 0 {
+		return Config{}, fmt.Errorf("invalid MAX_SINGLE_WITHDRAWAL_SATS %q: must be >= 0", getEnv("MAX_SINGLE_WITHDRAWAL_SATS", "0"))
+	}
+
+	var adminEmails []string
+	for _, rawEmail := range strings.Split(getEnv("ADMIN_EMAILS", ""), ",") {
+		em := strings.ToLower(strings.TrimSpace(rawEmail))
+		if em != "" {
+			adminEmails = append(adminEmails, em)
+		}
+	}
+
 	cfg := Config{
 		Network:            network,
 		MainnetEnabled:     mainnetEnabled,
@@ -101,12 +140,48 @@ func Load() (Config, error) {
 		WebhookEncKey:      webhookEncKey,
 		TrustedProxyCIDRs:  trustedCIDRs,
 		ExchangeRateMode:   rateMode,
-		OtelEndpoint:       getEnv("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
-		ScannerPollSeconds: pollSeconds,
-		MigrationsDir:      getEnv("MIGRATIONS_DIR", "migrations"),
+		OtelEndpoint:         getEnv("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
+		ScannerPollSeconds:   pollSeconds,
+		MigrationsDir:        getEnv("MIGRATIONS_DIR", "migrations"),
+		PlatformFeeBPS:          platformFeeBPS,
+		PlatformTreasuryXpub:    platformTreasuryXpub,
+		PlatformFeeMinSats:      platformFeeMinSats,
+		MaxSingleWithdrawalSats: maxSingleWithdrawalSats,
+		AdminEmails:             adminEmails,
+	}
+
+	if network != "regtest" {
+		isLocalSignet := network == "signet" && (strings.HasPrefix(cfg.AllowedOrigin, "http://localhost") || strings.HasPrefix(cfg.AllowedOrigin, "http://127.0.0.1"))
+		if cfg.AllowedOrigin == "" || cfg.AllowedOrigin == "*" || (!strings.HasPrefix(cfg.AllowedOrigin, "https://") && !isLocalSignet) {
+			return Config{}, fmt.Errorf("security violation: ALLOWED_ORIGIN must be an explicit https:// origin on %s", network)
+		}
+		if !strings.HasPrefix(cfg.PublicBaseURL, "https://") && !(network == "signet" && (strings.HasPrefix(cfg.PublicBaseURL, "http://localhost") || strings.HasPrefix(cfg.PublicBaseURL, "http://127.0.0.1"))) {
+			return Config{}, fmt.Errorf("security violation: PUBLIC_BASE_URL must use https:// on %s", network)
+		}
+		for _, bad := range []string{"regtest-pg-pass", "regtest-local-dev-pass", "REPLACE_WITH_"} {
+			if strings.Contains(cfg.DatabaseURL, bad) || strings.Contains(cfg.BitcoinRPCPass, bad) || strings.Contains(cfg.RedisURL, bad) {
+				return Config{}, fmt.Errorf("security violation: default or placeholder credentials forbidden on %s", network)
+			}
+		}
+		if network == "mainnet" && strings.Contains(strings.ToLower(cfg.DatabaseURL), "sslmode=disable") {
+			return Config{}, fmt.Errorf("security violation: PostgreSQL sslmode=disable is forbidden on mainnet")
+		}
 	}
 
 	return cfg, nil
+}
+
+func (c Config) IsAdminEmail(email string) bool {
+	target := strings.ToLower(strings.TrimSpace(email))
+	if target == "" {
+		return false
+	}
+	for _, a := range c.AdminEmails {
+		if a == target {
+			return true
+		}
+	}
+	return false
 }
 
 func parseCIDRList(raw string) ([]*net.IPNet, error) {

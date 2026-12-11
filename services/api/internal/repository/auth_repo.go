@@ -71,29 +71,47 @@ func (r *Repository) UpsertGoogleUserAndSession(
 	`, ident.Subject).Scan(&userID)
 
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = tx.QueryRow(ctx, `
-			INSERT INTO users (email, email_verified, full_name, avatar_url)
-			VALUES ($1, $2, $3, $4)
-			ON CONFLICT (email) DO UPDATE SET
-				email_verified = EXCLUDED.email_verified,
-				full_name = CASE WHEN EXCLUDED.full_name <> '' THEN EXCLUDED.full_name ELSE users.full_name END,
-				avatar_url = CASE WHEN EXCLUDED.avatar_url <> '' THEN EXCLUDED.avatar_url ELSE users.avatar_url END,
-				updated_at = NOW()
-			RETURNING id
-		`, email, ident.EmailVerified, fullName, ident.Picture).Scan(&userID)
-		if err != nil {
-			return auth.SessionUser{}, "", time.Time{}, fmt.Errorf("upsert user: %w", err)
+		var existingSub string
+		lookupErr := tx.QueryRow(ctx, `
+			SELECT u.id, COALESCE(oa.provider_subject, '')
+			FROM users u
+			LEFT JOIN oauth_accounts oa ON oa.user_id = u.id AND oa.provider = 'google'
+			WHERE u.email = $1
+			FOR UPDATE
+		`, email).Scan(&userID, &existingSub)
+		if lookupErr != nil && !errors.Is(lookupErr, pgx.ErrNoRows) {
+			return auth.SessionUser{}, "", time.Time{}, fmt.Errorf("lookup user by email: %w", lookupErr)
+		}
+		if lookupErr == nil {
+			if existingSub != "" && existingSub != ident.Subject {
+				return auth.SessionUser{}, "", time.Time{}, fmt.Errorf("oauth subject mismatch for existing email")
+			}
+			_, _ = tx.Exec(ctx, `
+				UPDATE users SET
+					email_verified = $2,
+					full_name = CASE WHEN $3 <> '' THEN $3 ELSE full_name END,
+					avatar_url = CASE WHEN $4 <> '' THEN $4 ELSE avatar_url END,
+					updated_at = NOW()
+				WHERE id = $1
+			`, userID, ident.EmailVerified, fullName, ident.Picture)
+		} else {
+			err = tx.QueryRow(ctx, `
+				INSERT INTO users (email, email_verified, full_name, avatar_url)
+				VALUES ($1, $2, $3, $4)
+				RETURNING id
+			`, email, ident.EmailVerified, fullName, ident.Picture).Scan(&userID)
+			if err != nil {
+				return auth.SessionUser{}, "", time.Time{}, fmt.Errorf("insert user: %w", err)
+			}
 		}
 
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO oauth_accounts (user_id, provider, provider_subject, email)
-			VALUES ($1, 'google', $2, $3)
-			ON CONFLICT (user_id, provider) DO UPDATE SET
-				provider_subject = EXCLUDED.provider_subject,
-				email = EXCLUDED.email,
-				updated_at = NOW()
-		`, userID, ident.Subject, email); err != nil {
-			return auth.SessionUser{}, "", time.Time{}, fmt.Errorf("upsert oauth account: %w", err)
+		if existingSub == "" {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO oauth_accounts (user_id, provider, provider_subject, email)
+				VALUES ($1, 'google', $2, $3)
+			`, userID, ident.Subject, email); err != nil {
+				return auth.SessionUser{}, "", time.Time{}, fmt.Errorf("insert oauth account: %w", err)
+			}
 		}
 	} else if err != nil {
 		return auth.SessionUser{}, "", time.Time{}, err

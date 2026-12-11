@@ -60,7 +60,7 @@ func main() {
 		time.Duration(cfg.ScannerPollSeconds)*time.Second,
 		logger,
 	)
-	webhookWorker := webhook.NewWorker(repo, cfg.WebhookEncKey, logger)
+	webhookWorker := webhook.NewWorker(repo, cfg.WebhookEncKey, cfg.Network, logger)
 
 	logger.Info("listener_started",
 		slog.String("zmq_rawtx", cfg.ZmqRawTxAddr),

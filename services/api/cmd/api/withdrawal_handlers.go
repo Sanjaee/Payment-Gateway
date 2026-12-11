@@ -16,7 +16,7 @@ func (s *Server) handleListWithdrawals(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.SessionUserFromContext(r.Context())
 	list, err := s.repo.ListWithdrawals(r.Context(), u.MerchantID, s.cfg.Network, 100)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "withdrawals_error", err.Error())
+		s.writeInternalError(w, r, "withdrawals_error", err)
 		return
 	}
 	if list == nil {
@@ -45,7 +45,7 @@ func (s *Server) handleMaxSpend(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "wallet_not_found", "Wallet not found")
 		return
 	}
-	maxSend, fee, err := s.withdrawSvc.MaxSpendableSats(r.Context(), wallet.ID, req.DestinationAddress, req.FeeRateSatVB)
+	maxSend, fee, platformFee, err := s.withdrawSvc.MaxSpendableSats(r.Context(), wallet.ID, req.DestinationAddress, req.FeeRateSatVB)
 	if err != nil {
 		status := http.StatusBadRequest
 		if errors.Is(err, withdrawal.ErrInsufficientFunds) {
@@ -55,8 +55,10 @@ func (s *Server) handleMaxSpend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"max_send_sats": maxSend,
-		"fee_sats":      fee,
+		"max_send_sats":     maxSend,
+		"fee_sats":          fee,
+		"platform_fee_sats": platformFee,
+		"platform_fee_bps":  s.cfg.PlatformFeeBPS,
 	})
 }
 
@@ -88,10 +90,14 @@ func (s *Server) handlePrepareWithdrawal(w http.ResponseWriter, r *http.Request)
 	})
 	if err != nil {
 		status := http.StatusBadRequest
+		code := "prepare_withdrawal_failed"
 		if errors.Is(err, withdrawal.ErrInsufficientFunds) {
 			status = http.StatusUnprocessableEntity
+		} else if errors.Is(err, withdrawal.ErrTooManyPendingWithdrawals) {
+			status = http.StatusTooManyRequests
+			code = "too_many_pending_withdrawals"
 		}
-		writeError(w, status, "prepare_withdrawal_failed", err.Error())
+		writeError(w, status, code, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"withdrawal": wd})
@@ -111,10 +117,14 @@ func (s *Server) handleBroadcastWithdrawal(w http.ResponseWriter, r *http.Reques
 	wd, err := s.withdrawSvc.BroadcastSignedWithdrawal(r.Context(), u.UserID, u.MerchantID, pubID, req.SignedTxHex, s.clientIPString(r), r.UserAgent())
 	if err != nil {
 		status := http.StatusBadRequest
+		code := "broadcast_failed"
 		if errors.Is(err, withdrawal.ErrMempoolRejected) {
 			status = http.StatusUnprocessableEntity
+		} else if errors.Is(err, withdrawal.ErrWithdrawalExpired) {
+			status = http.StatusGone
+			code = "withdrawal_expired"
 		}
-		writeError(w, status, "broadcast_failed", err.Error())
+		writeError(w, status, code, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"withdrawal": wd})

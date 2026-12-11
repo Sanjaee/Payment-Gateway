@@ -33,6 +33,8 @@ func (s *Server) handleGetCheckout(w http.ResponseWriter, r *http.Request) {
 			"required_confirmations": view.Invoice.RequiredConfirmations,
 			"deposit_address":        view.Invoice.DepositAddress,
 			"script_type":            view.Invoice.ScriptType,
+			"qr":                     view.Invoice.QR,
+			"invoice_url":            view.Invoice.InvoiceURL,
 			"status":                 view.Invoice.Status,
 			"success_url":            view.Invoice.SuccessURL,
 			"cancel_url":             view.Invoice.CancelURL,

@@ -10,6 +10,7 @@ import (
 
 	"btc-gateway/api/internal/rates"
 	"btc-gateway/api/internal/repository"
+	"btc-gateway/api/internal/security"
 
 	"github.com/google/uuid"
 )
@@ -67,6 +68,13 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (repository.Inv
 	}
 	if scriptType != "bip84" && scriptType != "bip86" {
 		return repository.InvoiceRecord{}, fmt.Errorf("script_type must be bip84 or bip86")
+	}
+
+	if err := security.ValidatePublicURL(req.SuccessURL, s.network, true); err != nil {
+		return repository.InvoiceRecord{}, fmt.Errorf("invalid success_url: %w", err)
+	}
+	if err := security.ValidatePublicURL(req.CancelURL, s.network, true); err != nil {
+		return repository.InvoiceRecord{}, fmt.Errorf("invalid cancel_url: %w", err)
 	}
 
 	branding, err := s.repo.GetMerchantBranding(ctx, req.MerchantID)

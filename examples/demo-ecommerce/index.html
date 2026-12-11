@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SatoshiMart — Non-Custodial Bitcoin Gateway Demo (White-Label JSON &amp; Snap)</title>
+  <title>SatoshiMart — Non-Custodial Bitcoin Gateway Demo (White-Label Pure JSON &amp; Invoice)</title>
   <style>
     :root {
       --bg: #090d16;
@@ -164,7 +164,7 @@
         <div class="logo">₿</div>
         <div>
           <h1>SatoshiMart — Demo Storefront</h1>
-          <div class="sub">Integrasi API Merchant (<code class="mono">/v1/invoices</code>) &bull; Mode <strong>White-Label JSON</strong> &amp; <strong>Snap Checkout</strong></div>
+          <div class="sub">Integrasi API Merchant (<code class="mono">/v1/invoices</code>) &bull; Mode <strong>White-Label (Pure API + QR)</strong> &amp; <strong>Invoice (<code class="mono">/checkout/{id}</code>)</strong></div>
         </div>
       </div>
       <div class="btn-row">
@@ -259,10 +259,10 @@
 
         <div class="checkout-actions">
           <button type="button" class="primary" onclick="startCheckout('whitelabel')">
-            Bayar — White-Label (Pure JSON API)
+            Bayar — White-Label (Pure API + Field QR)
           </button>
-          <button type="button" class="snap" onclick="startCheckout('snap')">
-            Bayar — Snap Checkout (Modal Iframe / Popup)
+          <button type="button" class="snap" onclick="startCheckout('invoice')">
+            Bayar — Invoice (Link /checkout/{id})
           </button>
         </div>
 
@@ -277,13 +277,13 @@
     </section>
   </div>
 
-  <!-- White-Label Custom Checkout Modal (100% built from POST /v1/invoices JSON) -->
+  <!-- White-Label Pure JSON Modal (Pure JSON + qr field, without hosted URL) -->
   <div id="wlBackdrop" class="backdrop">
-    <div class="modal">
+    <div class="modal wide">
       <div class="modal-head">
         <div>
-          <div style="font-weight:700;font-size:14px;">SatoshiMart Custom White-Label Payment</div>
-          <div class="sub">UI dibangun penuh di sisi toko dari JSON <code class="mono">POST /v1/invoices</code></div>
+          <div style="font-weight:700;font-size:14px;">White-Label API Response (Pure JSON + QR)</div>
+          <div class="sub">Pure API dari <code class="mono">POST /v1/invoices</code> (<code class="mono">white_label: true</code>) &bull; ada field <code class="mono">qr</code>, tanpa <code class="mono">invoice_url</code></div>
         </div>
         <button type="button" class="sm" onclick="closeWhiteLabel()">Tutup</button>
       </div>
@@ -331,6 +331,14 @@
         </div>
 
         <div>
+          <label>Field <code class="mono">qr</code> dari White-Label JSON (BIP21 URI)</label>
+          <div class="addr-box">
+            <span id="wlQrUri">-</span>
+            <button type="button" class="sm" onclick="copyText('wlQrUri', this)">Copy</button>
+          </div>
+        </div>
+
+        <div>
           <label>Alamat Deposit Bitcoin (<span id="wlScriptLabel">BIP84</span>)</label>
           <div class="addr-box">
             <span id="wlAddress">-</span>
@@ -339,7 +347,7 @@
         </div>
 
         <div id="wlBanner" class="alert info">
-          Menunggu pembayaran on-chain... (SSE real-time + polling <code class="mono">GET /v1/invoices/{id}</code>)
+          Menunggu pembayaran on-chain... (SSE real-time + polling <code class="mono">GET /v1/invoices/{id}?mode=whitelabel</code>)
         </div>
 
         <div class="card" style="background:var(--bg);padding:12px;border-style:dashed;border-color:rgba(247,147,26,.45);">
@@ -356,34 +364,41 @@
 
         <div>
           <div class="card-title" style="margin-bottom:6px;">
-            <span style="font-size:12px;">Raw White-Label JSON</span>
-            <button type="button" class="sm" onclick="document.getElementById('wlRawJson').classList.toggle('hidden')">Show/Hide JSON</button>
+            <span style="font-size:12px;">White-Label Pure JSON (tanpa hosted link, ada field <code class="mono">qr</code>)</span>
+            <button type="button" class="sm" onclick="copyText('wlRawJson', this)">Copy JSON</button>
           </div>
-          <pre id="wlRawJson" class="json-box"></pre>
+          <pre id="wlRawJson" class="json-box" style="max-height:280px;"></pre>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- Snap Checkout Modal (Midtrans-Snap Style Iframe + Popup) -->
+  <!-- Invoice Modal (Hosted Link /invoices/{id} + Embedded Invoice Page) -->
   <div id="snapBackdrop" class="backdrop">
     <div class="modal wide">
       <div class="modal-head">
         <div>
-          <div style="font-weight:700;font-size:14px;">BTC Gateway Snap Checkout</div>
-          <div class="sub">Hosted checkout di-embed via iframe (<code class="mono">?embed=snap</code>) &bull; Mendengar <code class="mono">postMessage</code> + SSE</div>
+          <div style="font-weight:700;font-size:14px;">SatoshiMart Invoice</div>
+          <div class="sub">Halaman Invoice (<code class="mono">/checkout/{id}</code>) &bull; mengembalikan <code class="mono">invoice_url</code> tanpa field <code class="mono">qr</code></div>
         </div>
         <div class="btn-row">
-          <button type="button" class="sm" onclick="openSnapPopup()">Buka Popup</button>
-          <button type="button" class="sm" onclick="openSnapNewTab()">Tab Baru</button>
+          <button type="button" class="sm" onclick="openSnapPopup()">Popup</button>
+          <button type="button" class="sm primary" onclick="openSnapNewTab()">Buka Halaman Invoice</button>
           <button type="button" class="sm" onclick="closeSnap()">Tutup</button>
         </div>
       </div>
       <div class="modal-body" style="padding:12px;">
-        <div id="snapStatusBar" class="alert info" style="margin-bottom:10px;">
-          Menunggu konfirmasi pembayaran di Snap...
+        <div style="margin-bottom:10px;">
+          <label>Link Invoice (<code class="mono">invoice_url</code>)</label>
+          <div class="addr-box">
+            <a id="snapInvoiceLink" href="#" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none;overflow:hidden;text-overflow:ellipsis;">-</a>
+            <button type="button" class="sm" onclick="copyText('snapInvoiceLink', this)">Copy Link</button>
+          </div>
         </div>
-        <iframe id="snapIframe" class="snap-frame" title="BTC Gateway Snap Checkout"></iframe>
+        <div id="snapStatusBar" class="alert info" style="margin-bottom:10px;">
+          Menunggu konfirmasi pembayaran pada invoice...
+        </div>
+        <iframe id="snapIframe" class="snap-frame" title="SatoshiMart Invoice"></iframe>
       </div>
     </div>
   </div>
@@ -671,6 +686,7 @@
     };
     let cart = { 'prod-coffee': 1, 'prod-voucher': 1 };
     let activeInvoice = null;
+    let activeInvoiceMode = 'invoice';
     let activeEventSource = null;
     let activePollTimer = null;
     let activeCountdownTimer = null;
@@ -684,7 +700,8 @@
 
     function loadConfig() {
       try {
-        const raw = localStorage.getItem(STORAGE_KEY);
+        localStorage.removeItem(STORAGE_KEY);
+        const raw = sessionStorage.getItem(STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
           if (parsed.slots) slots = parsed.slots;
@@ -703,7 +720,7 @@
         sk: document.getElementById('apiSecretInput').value.trim()
       };
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        sessionStorage.setItem(STORAGE_KEY, JSON.stringify({
           baseUrl: getBaseUrl(),
           currentSlot,
           slots
@@ -902,19 +919,23 @@
         return;
       }
 
+      const isWhiteLabel = mode === 'whitelabel';
+      const apiMode = isWhiteLabel ? 'whitelabel' : 'invoice';
       const scriptType = document.getElementById('scriptSelect').value;
       const buyerEmail = document.getElementById('buyerEmail').value.trim() || 'buyer@satoshimart.test';
       const externalId = `ORD-${Date.now()}`;
       const payload = {
         external_id: externalId,
         amount: totalBtc,
+        mode: apiMode,
+        white_label: isWhiteLabel,
         description: `SatoshiMart (${items.map((i) => `${i.qty}x ${i.name}`).join(', ')})`.slice(0, 140),
         script_type: scriptType,
         success_url: window.location.href.split('#')[0],
         cancel_url: window.location.href.split('#')[0],
         metadata: {
           store: 'SatoshiMart',
-          checkout_mode: mode,
+          checkout_mode: apiMode,
           buyer_email: buyerEmail,
           items
         }
@@ -938,7 +959,8 @@
         }
 
         activeInvoice = data;
-        if (mode === 'whitelabel') {
+        activeInvoiceMode = apiMode;
+        if (apiMode === 'whitelabel') {
           openWhiteLabel(data);
         } else {
           openSnap(data);
@@ -1034,7 +1056,8 @@
       const addr = inv.btc_address || inv.deposit_address || '-';
       document.getElementById('wlAddress').textContent = addr;
       const qrAmt = isPartial ? b.remBtc : b.reqBtc;
-      const uri = `bitcoin:${addr}?amount=${qrAmt}`;
+      const uri = inv.qr || `bitcoin:${addr}?amount=${qrAmt}`;
+      document.getElementById('wlQrUri').textContent = uri;
       document.getElementById('wlQr').innerHTML = QR.toSVG(uri, 200);
 
       const qrHint = document.getElementById('wlQrHint');
@@ -1125,11 +1148,15 @@
 
     function openSnap(inv) {
       stopWatchers();
-      const url = `${getBaseUrl()}/checkout/${inv.id}?embed=snap`;
+      const invoiceUrl = inv.invoice_url || `${getBaseUrl()}/checkout/${inv.id}`;
+      const url = `${invoiceUrl}?embed=snap`;
+      const linkEl = document.getElementById('snapInvoiceLink');
+      linkEl.href = invoiceUrl;
+      linkEl.textContent = invoiceUrl;
       document.getElementById('snapIframe').src = url;
       const bar = document.getElementById('snapStatusBar');
       bar.className = 'alert info';
-      bar.textContent = `Snap aktif untuk ${inv.id} (${inv.btc_amount} BTC). Menunggu pembayaran...`;
+      bar.textContent = `Invoice ${inv.id} aktif (${inv.btc_amount} BTC). Link: ${invoiceUrl}`;
       document.getElementById('snapBackdrop').classList.add('open');
 
       startInvoiceWatchers(inv.id, (latest) => {
@@ -1140,12 +1167,14 @@
 
     function openSnapPopup() {
       if (!activeInvoice) return;
-      window.open(`${getBaseUrl()}/checkout/${activeInvoice.id}?embed=snap`, 'btcGatewaySnap', 'width=520,height=740,noopener');
+      const invoiceUrl = activeInvoice.invoice_url || `${getBaseUrl()}/checkout/${activeInvoice.id}`;
+      window.open(`${invoiceUrl}?embed=snap`, 'btcGatewayInvoice', 'width=520,height=740,noopener');
     }
 
     function openSnapNewTab() {
       if (!activeInvoice) return;
-      window.open(`${getBaseUrl()}/checkout/${activeInvoice.id}`, '_blank', 'noopener');
+      const invoiceUrl = activeInvoice.invoice_url || `${getBaseUrl()}/checkout/${activeInvoice.id}`;
+      window.open(invoiceUrl, '_blank', 'noopener');
     }
 
     function closeSnap() {
@@ -1187,10 +1216,11 @@
 
     async function fetchLatestInvoice(invoiceId, onUpdate) {
       try {
-        const res = await fetch(`${getBaseUrl()}/v1/invoices/${invoiceId}`, { headers: getHeaders(false) });
+        const query = activeInvoiceMode === 'whitelabel' ? '?mode=whitelabel' : '';
+        const res = await fetch(`${getBaseUrl()}/v1/invoices/${invoiceId}${query}`, { headers: getHeaders(false) });
         if (!res.ok) return;
         const data = await res.json();
-        document.getElementById('lastApiJson').textContent = `GET /v1/invoices/${invoiceId} -> HTTP ${res.status}\n\n${JSON.stringify(data, null, 2)}`;
+        document.getElementById('lastApiJson').textContent = `GET /v1/invoices/${invoiceId}${query} -> HTTP ${res.status}\n\n${JSON.stringify(data, null, 2)}`;
         onUpdate(data);
       } catch {}
     }
@@ -1232,13 +1262,30 @@
     function showOrderReceipt(inv) {
       const box = document.getElementById('orderReceipt');
       const b = computeInvoiceBreakdown(inv);
-      const id = inv.id || inv.invoice_id || '-';
+      const id = String(inv.id || inv.invoice_id || '-');
+      box.replaceChildren();
+      const strong = document.createElement('strong');
+      const code = document.createElement('code');
+      code.className = 'mono';
+      code.textContent = id;
       if (String(inv.status).toLowerCase() === 'overpaid') {
         box.className = 'alert warn';
-        box.innerHTML = `<strong>Order Lunas (OVERPAID)!</strong> Invoice <code class="mono">${id}</code> — terbayar ${b.recBtc} BTC (kelebihan <strong>+${b.overBtc} BTC</strong> / +${b.overSats.toLocaleString('en-US')} sats).`;
+        strong.textContent = 'Order Lunas (OVERPAID)!';
+        box.append(
+          strong,
+          document.createTextNode(' Invoice '),
+          code,
+          document.createTextNode(` — terbayar ${b.recBtc} BTC (kelebihan +${b.overBtc} BTC / +${b.overSats.toLocaleString('en-US')} sats).`)
+        );
       } else {
         box.className = 'alert ok';
-        box.innerHTML = `<strong>Order Lunas!</strong> Invoice <code class="mono">${id}</code> (${b.reqBtc} BTC) berstatus <strong>${String(inv.status).toUpperCase()}</strong>.`;
+        strong.textContent = 'Order Lunas!';
+        box.append(
+          strong,
+          document.createTextNode(' Invoice '),
+          code,
+          document.createTextNode(` (${b.reqBtc} BTC) berstatus ${String(inv.status || '').toUpperCase()}.`)
+        );
       }
       box.classList.remove('hidden');
     }
@@ -1252,6 +1299,11 @@
     }
 
     window.addEventListener('message', (evt) => {
+      let expectedOrigin = window.location.origin;
+      try {
+        expectedOrigin = new URL(getBaseUrl()).origin;
+      } catch {}
+      if (evt.origin !== expectedOrigin) return;
       const d = evt.data;
       if (d && d.source === 'btc-gateway-snap' && d.event === 'invoice_status' && activeInvoice && d.invoice_id === activeInvoice.id) {
         const bar = document.getElementById('snapStatusBar');

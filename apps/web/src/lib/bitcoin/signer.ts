@@ -9,6 +9,8 @@ import {
   getNetworkConfig
 } from './networks';
 
+export const MAX_PLATFORM_FEE_BPS = 1000n;
+
 export interface SigningInputRef {
   purpose: AddressPurpose;
   chain: AddressChain;
@@ -24,6 +26,10 @@ export interface SignPsbtParams {
     address: string;
     amountSats: bigint;
   };
+  expectedPlatformFee?: {
+    address: string;
+    amountSats: bigint;
+  } | null;
   expectedChange?: {
     address: string;
     index: number;
@@ -65,19 +71,44 @@ export function signAndFinalizePsbt(params: SignPsbtParams): SignedTransactionRe
     throw new Error('PSBT recipient output does not match reviewed transaction details.');
   }
 
-  // 2. Verify optional change output belongs to THIS wallet's locally derived internal key
+  let expectedOutIdx = 1;
+
+  // 2. Verify optional platform fee output matches prepared treasury output
+  if (params.expectedPlatformFee && params.expectedPlatformFee.amountSats > 0n) {
+    if (
+      params.expectedPlatformFee.amountSats * 10000n >
+      params.expectedRecipient.amountSats * MAX_PLATFORM_FEE_BPS
+    ) {
+      throw new Error('Refusing to sign: platform fee exceeds 10% protocol safety ceiling.');
+    }
+    if (tx.outputsLength <= expectedOutIdx) {
+      throw new Error('Expected platform fee output missing from PSBT.');
+    }
+    const pfAddr = tx.getOutputAddress(expectedOutIdx, signerNet);
+    const pfOut = tx.getOutput(expectedOutIdx);
+    if (
+      pfAddr !== params.expectedPlatformFee.address ||
+      pfOut.amount !== params.expectedPlatformFee.amountSats
+    ) {
+      throw new Error('PSBT platform fee output does not match reviewed transaction details.');
+    }
+    expectedOutIdx++;
+  }
+
+  // 3. Verify optional change output belongs to THIS wallet's locally derived internal key
   if (params.expectedChange && params.expectedChange.amountSats > 0n) {
-    if (tx.outputsLength < 2) {
+    if (tx.outputsLength <= expectedOutIdx) {
       throw new Error('Expected change output missing from PSBT.');
     }
-    const changeAddr = tx.getOutputAddress(1, signerNet);
-    const out1 = tx.getOutput(1);
+    const changeAddr = tx.getOutputAddress(expectedOutIdx, signerNet);
+    const outChange = tx.getOutput(expectedOutIdx);
     if (
       changeAddr !== params.expectedChange.address ||
-      out1.amount !== params.expectedChange.amountSats
+      outChange.amount !== params.expectedChange.amountSats
     ) {
       throw new Error('PSBT change output mismatch.');
     }
+    expectedOutIdx++;
 
     const changePurpose = params.expectedChange.purpose ?? 'bip84';
     const localChangeLeaf = derivePrivateLeafFromSeed(
@@ -105,7 +136,9 @@ export function signAndFinalizePsbt(params: SignPsbtParams): SignedTransactionRe
     } finally {
       zeroBytes(localChangeLeaf.privateKey);
     }
-  } else if (tx.outputsLength > 1) {
+  }
+
+  if (tx.outputsLength !== expectedOutIdx) {
     throw new Error('Unexpected extra output present in PSBT.');
   }
 
@@ -135,6 +168,24 @@ export function signAndFinalizePsbt(params: SignPsbtParams): SignedTransactionRe
       accountIndex
     );
     try {
+      const inp = tx.getInput(i);
+      if (inp.sighashType !== undefined && inp.sighashType !== 0x00 && inp.sighashType !== 0x01) {
+        throw new Error(`Refusing to sign input #${i}: unsafe sighashType ${inp.sighashType}.`);
+      }
+      const witnessScriptHex = inp.witnessUtxo?.script ? hex.encode(inp.witnessUtxo.script) : '';
+      const expectedInputAddr = deriveAddressFromPubkey(
+        leaf.publicKey,
+        ref.purpose,
+        params.network,
+        ref.chain,
+        ref.derivationIndex,
+        accountIndex
+      );
+      if (!witnessScriptHex || witnessScriptHex !== expectedInputAddr.scriptPubKeyHex) {
+        throw new Error(
+          `Refusing to sign input #${i}: witnessUtxo script is not owned by local wallet seed.`
+        );
+      }
       const signed = tx.signIdx(leaf.privateKey, i);
       if (!signed) {
         throw new Error(

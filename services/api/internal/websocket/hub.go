@@ -53,11 +53,14 @@ func NewHub(allowedOrigin string) *Hub {
 			ReadBufferSize:  1024,
 			WriteBufferSize: 4096,
 			CheckOrigin: func(r *http.Request) bool {
-				if allowedOrigin == "" || allowedOrigin == "*" {
+				origin := r.Header.Get("Origin")
+				if allowedOrigin == "*" {
 					return true
 				}
-				origin := r.Header.Get("Origin")
-				return origin == "" || origin == allowedOrigin
+				if allowedOrigin == "" {
+					return false
+				}
+				return origin != "" && origin == allowedOrigin
 			},
 		},
 	}
@@ -165,13 +168,24 @@ func (h *Hub) Broadcast(evt EventEnvelope) {
 	}
 
 	if evt.InvoiceID != "" {
-		for sub := range h.sseSubs {
-			if sub.network != evt.Network || sub.invoiceID != evt.InvoiceID {
-				continue
-			}
-			select {
-			case sub.ch <- payload:
-			default:
+		publicEvt := EventEnvelope{
+			Event:     evt.Event,
+			Network:   evt.Network,
+			InvoiceID: evt.InvoiceID,
+			Seq:       evt.Seq,
+			Timestamp: evt.Timestamp,
+			Data:      evt.Data,
+		}
+		publicPayload, pErr := json.Marshal(publicEvt)
+		if pErr == nil {
+			for sub := range h.sseSubs {
+				if sub.network != evt.Network || sub.invoiceID != evt.InvoiceID {
+					continue
+				}
+				select {
+				case sub.ch <- publicPayload:
+				default:
+				}
 			}
 		}
 	}
@@ -189,6 +203,7 @@ func (h *Hub) removeClient(sub *clientSub) {
 
 func (h *Hub) readPump(sub *clientSub) {
 	defer h.removeClient(sub)
+	sub.conn.SetReadLimit(4096)
 	_ = sub.conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 	sub.conn.SetPongHandler(func(string) error {
 		return sub.conn.SetReadDeadline(time.Now().Add(60 * time.Second))

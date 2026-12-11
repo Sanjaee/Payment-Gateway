@@ -34,11 +34,11 @@ services:
     image: redis:7-alpine
     container_name: btc-gateway-mainnet-redis
     restart: unless-stopped
-    command: ['redis-server', '--appendonly', 'yes']
+    command: ['redis-server', '--appendonly', 'yes', '--requirepass', '${REDIS_PASSWORD:?REDIS_PASSWORD must be set}']
     volumes:
       - mainnet_redis_data:/data
     healthcheck:
-      test: ['CMD', 'redis-cli', 'ping']
+      test: ['CMD-SHELL', 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping']
       interval: 10s
       timeout: 5s
       retries: 15
@@ -49,12 +49,19 @@ services:
       dockerfile: Dockerfile
     container_name: btc-gateway-mainnet-api
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
     entrypoint: ['/usr/local/bin/api']
     environment:
       APP_ENV_NETWORK: mainnet
       MAINNET_ENABLED: ${MAINNET_ENABLED:-false}
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_URL: ${REDIS_URL:?REDIS_URL must be set}
       BITCOIN_RPC_URL: ${BITCOIN_RPC_URL:-http://bitcoind:8332}
       BITCOIN_RPC_USER: ${BITCOIN_RPC_USER:-btcwallet_mainnet}
       BITCOIN_RPC_PASS: ${BITCOIN_RPC_PASS:?BITCOIN_RPC_PASS must be set}
@@ -72,6 +79,10 @@ services:
       TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
       EXCHANGE_RATE_MODE: live
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      PLATFORM_FEE_BPS: ${PLATFORM_FEE_BPS:-0}
+      PLATFORM_TREASURY_XPUB: ${PLATFORM_TREASURY_XPUB:-}
+      PLATFORM_FEE_MIN_SATS: ${PLATFORM_FEE_MIN_SATS:-546}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -86,12 +97,19 @@ services:
       dockerfile: Dockerfile
     container_name: btc-gateway-mainnet-listener
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
     entrypoint: ['/usr/local/bin/listener']
     environment:
       APP_ENV_NETWORK: mainnet
       MAINNET_ENABLED: ${MAINNET_ENABLED:-false}
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_URL: ${REDIS_URL:?REDIS_URL must be set}
       BITCOIN_RPC_URL: ${BITCOIN_RPC_URL:-http://bitcoind:8332}
       BITCOIN_RPC_USER: ${BITCOIN_RPC_USER:-btcwallet_mainnet}
       BITCOIN_RPC_PASS: ${BITCOIN_RPC_PASS:?BITCOIN_RPC_PASS must be set}
@@ -117,6 +135,10 @@ services:
         NEXT_PUBLIC_APP_NETWORK: mainnet
     container_name: btc-gateway-mainnet-web
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     environment:
       NODE_ENV: production
       PORT: 3000

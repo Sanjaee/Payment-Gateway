@@ -7,7 +7,9 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -73,18 +75,27 @@ func (s *Server) Router() http.Handler {
 	r.Get("/api/v1/rates", s.handleGetRates)
 
 	// Google OAuth Endpoints
-	r.Get("/api/v1/auth/config", s.handleAuthConfig)
-	r.Get("/api/v1/auth/google/start", s.handleGoogleStart)
-	r.Get("/api/v1/auth/google/callback", s.handleGoogleCallback)
-	r.Post("/api/v1/auth/google/regtest-login", s.handleGoogleRegtestLogin)
+	r.Group(func(ogr chi.Router) {
+		ogr.Use(s.rateLimitByIP("auth", 20, time.Minute))
+		ogr.Get("/api/v1/auth/config", s.handleAuthConfig)
+		ogr.Get("/api/v1/auth/google/start", s.handleGoogleStart)
+		ogr.Get("/api/v1/auth/google/callback", s.handleGoogleCallback)
+		ogr.Post("/api/v1/auth/google/regtest-login", s.handleGoogleRegtestLogin)
+	})
 
 	// Public White-Label Checkout Endpoints (no auth, zero secret exposure)
-	r.Get("/api/v1/checkout/{publicId}", s.handleGetCheckout)
-	r.Get("/api/v1/checkout/{publicId}/events", s.handleCheckoutSSE)
+	r.Group(func(cr chi.Router) {
+		cr.Use(s.rateLimitByIP("checkout", 60, time.Minute))
+		cr.Get("/api/v1/checkout/{publicId}", s.handleGetCheckout)
+		cr.Get("/api/v1/checkout/{publicId}/events", s.handleCheckoutSSE)
+	})
 
 	// Regtest-only Mining & Faucet Helpers (strictly blocked on Signet & Mainnet)
-	r.Post("/api/v1/regtest/mine", s.handleRegtestMine)
-	r.Post("/api/v1/regtest/faucet", s.handleRegtestFaucet)
+	r.Group(func(rr chi.Router) {
+		rr.Use(s.rateLimitByIP("regtest", 30, time.Minute))
+		rr.Post("/api/v1/regtest/mine", s.handleRegtestMine)
+		rr.Post("/api/v1/regtest/faucet", s.handleRegtestFaucet)
+	})
 
 	// Authenticated Dashboard Session Routes (/api/v1/*)
 	r.Group(func(ar chi.Router) {
@@ -117,8 +128,8 @@ func (s *Server) Router() http.Handler {
 		ar.Get("/api/v1/withdrawals", s.handleListWithdrawals)
 		ar.Get("/api/v1/withdrawals/fee-estimate", s.handleFeeEstimate)
 		ar.Post("/api/v1/withdrawals/max-spend", s.handleMaxSpend)
-		ar.Post("/api/v1/withdrawals/prepare", s.handlePrepareWithdrawal)
-		ar.Post("/api/v1/withdrawals/{id}/broadcast", s.handleBroadcastWithdrawal)
+		ar.With(s.rateLimitByUser("withdraw", 10, time.Minute)).Post("/api/v1/withdrawals/prepare", s.handlePrepareWithdrawal)
+		ar.With(s.rateLimitByUser("withdraw", 10, time.Minute)).Post("/api/v1/withdrawals/{id}/broadcast", s.handleBroadcastWithdrawal)
 		ar.Post("/api/v1/withdrawals/{id}/cancel", s.handleCancelWithdrawal)
 
 		// Developer & Merchant Settings
@@ -137,15 +148,16 @@ func (s *Server) Router() http.Handler {
 		ar.Post("/api/v1/webhooks/endpoints/{id}/rotate-secret", s.handleRotateWebhookSecret)
 		ar.Patch("/api/v1/webhooks/endpoints/{id}", s.handleToggleWebhookEndpoint)
 		ar.Delete("/api/v1/webhooks/endpoints/{id}", s.handleDeleteWebhookEndpoint)
-		ar.Post("/api/v1/webhooks/endpoints/{id}/test", s.handleTestWebhookEndpoint)
+		ar.With(s.rateLimitByUser("webhook_trigger", 15, time.Minute)).Post("/api/v1/webhooks/endpoints/{id}/test", s.handleTestWebhookEndpoint)
 		ar.Get("/api/v1/webhooks/deliveries", s.handleListWebhookDeliveries)
-		ar.Post("/api/v1/webhooks/deliveries/{id}/retry", s.handleRetryWebhookDelivery)
+		ar.With(s.rateLimitByUser("webhook_trigger", 15, time.Minute)).Post("/api/v1/webhooks/deliveries/{id}/retry", s.handleRetryWebhookDelivery)
 
 		ar.Get("/api/v1/merchant/branding", s.handleGetBranding)
 		ar.Put("/api/v1/merchant/branding", s.handleUpdateBranding)
 		ar.Get("/api/v1/settings/notifications", s.handleGetNotificationPrefs)
 		ar.Put("/api/v1/settings/notifications", s.handleUpdateNotificationPrefs)
 		ar.Get("/api/v1/audit-logs", s.handleListAuditLogs)
+		ar.Get("/api/v1/admin/platform-fees", s.handleAdminPlatformFees)
 	})
 
 	// Merchant Gateway Public REST API (/v1/*)
@@ -218,7 +230,7 @@ func (s *Server) requireAPIKey(requiredPerm string) func(http.Handler) http.Hand
 			clientIP := security.ExtractClientIP(r, s.cfg.TrustedProxyCIDRs)
 			enabledCIDRs, hasAnyEntries, err := s.repo.ListEnabledCIDRs(r.Context(), authKey.MerchantID, authKey.Environment)
 			if err != nil {
-				writeError(w, http.StatusInternalServerError, "allowlist_error", "Failed to evaluate IP allowlist")
+				s.writeInternalError(w, r, "allowlist_error", err)
 				return
 			}
 
@@ -252,13 +264,12 @@ func (s *Server) requireAPIKey(requiredPerm string) func(http.Handler) http.Hand
 				return
 			}
 
-			// Redis sliding rate limit: 120 requests/minute per API Key ID
-			if s.redis != nil {
-				allowed, _, err := s.redis.AllowRateLimit(r.Context(), "rl:apikey:"+authKey.KeyID, 120, time.Minute)
-				if err == nil && !allowed {
-					writeError(w, http.StatusTooManyRequests, "rate_limited", "API rate limit exceeded")
-					return
-				}
+			// Sliding/fixed window rate limit: 120 requests/minute per API Key ID (with in-memory fallback if Redis fails)
+			allowed, _, _ := s.redis.AllowRateLimit(r.Context(), "rl:apikey:"+authKey.KeyID, 120, time.Minute)
+			if !allowed {
+				w.Header().Set("Retry-After", "60")
+				writeError(w, http.StatusTooManyRequests, "rate_limited", "API rate limit exceeded")
+				return
 			}
 
 			ctx := context.WithValue(r.Context(), ctxAPIKey, authKey)
@@ -283,6 +294,42 @@ func extractAPICredentials(r *http.Request) (string, string) {
 	return "", ""
 }
 
+func (s *Server) rateLimitByIP(scope string, limit int64, window time.Duration) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ip := s.clientIPString(r)
+			if ip == "" {
+				ip = "unknown"
+			}
+			allowed, _, _ := s.redis.AllowRateLimit(r.Context(), "rl:ip:"+scope+":"+ip, limit, window)
+			if !allowed {
+				w.Header().Set("Retry-After", strconv.Itoa(int(window.Seconds())))
+				writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many requests; please try again shortly")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func (s *Server) rateLimitByUser(scope string, limit int64, window time.Duration) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			key := s.clientIPString(r)
+			if u, ok := auth.SessionUserFromContext(r.Context()); ok {
+				key = u.UserID.String()
+			}
+			allowed, _, _ := s.redis.AllowRateLimit(r.Context(), "rl:user:"+scope+":"+key, limit, window)
+			if !allowed {
+				w.Header().Set("Retry-After", strconv.Itoa(int(window.Seconds())))
+				writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many requests; please try again shortly")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 func (s *Server) clientIPString(r *http.Request) string {
 	ip := security.ExtractClientIP(r, s.cfg.TrustedProxyCIDRs)
 	if ip == nil {
@@ -292,7 +339,32 @@ func (s *Server) clientIPString(r *http.Request) string {
 }
 
 func (s *Server) isHTTPS(r *http.Request) bool {
-	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	if s.cfg.Network != "regtest" {
+		return true
+	}
+	if r.TLS != nil {
+		return true
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	remoteIP := net.ParseIP(host)
+	if remoteIP != nil {
+		for _, cidr := range s.cfg.TrustedProxyCIDRs {
+			if cidr.Contains(remoteIP) {
+				return strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+			}
+		}
+	}
+	return false
+}
+
+func (s *Server) writeInternalError(w http.ResponseWriter, r *http.Request, code string, err error) {
+	if s.logger != nil && err != nil {
+		s.logger.Error("internal_handler_error", slog.String("code", code), slog.String("path", r.URL.Path), slog.String("error", err.Error()))
+	}
+	writeError(w, http.StatusInternalServerError, code, "Internal server error")
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

@@ -161,29 +161,32 @@ func VerifyCSRF(expected, provided string) bool {
 	return subtle.ConstantTimeCompare([]byte(expected), []byte(provided)) == 1
 }
 
-func SetSessionCookie(w http.ResponseWriter, rawToken string, isHTTPS bool, expiresAt time.Time) {
-	http.SetCookie(w, &http.Cookie{
-		Name:     SessionCookieName,
-		Value:    rawToken,
-		Path:     "/",
-		Expires:  expiresAt,
-		MaxAge:   int(time.Until(expiresAt).Seconds()),
+// SetCookieWithTransportSecurity writes an HttpOnly, SameSite=Lax cookie with Secure=true on HTTPS
+// (and strictly permits Secure=false only on local HTTP regtest development).
+func SetCookieWithTransportSecurity(w http.ResponseWriter, name, value, path string, expires time.Time, maxAge int, isHTTPS bool) {
+	// #nosec G124 -- Secure=false is strictly restricted to local HTTP regtest (s.isHTTPS enforces Secure=true on signet/mainnet)
+	c := http.Cookie{
+		Name:     name,
+		Value:    value,
+		Path:     path,
+		Expires:  expires,
+		MaxAge:   maxAge,
 		HttpOnly: true,
-		Secure:   isHTTPS,
+		Secure:   true,
 		SameSite: http.SameSiteLaxMode,
-	})
+	}
+	if !isHTTPS {
+		c.Secure = false
+	}
+	http.SetCookie(w, &c)
+}
+
+func SetSessionCookie(w http.ResponseWriter, rawToken string, isHTTPS bool, expiresAt time.Time) {
+	SetCookieWithTransportSecurity(w, SessionCookieName, rawToken, "/", expiresAt, int(time.Until(expiresAt).Seconds()), isHTTPS)
 }
 
 func ClearSessionCookie(w http.ResponseWriter, isHTTPS bool) {
-	http.SetCookie(w, &http.Cookie{
-		Name:     SessionCookieName,
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		HttpOnly: true,
-		Secure:   isHTTPS,
-		SameSite: http.SameSiteLaxMode,
-	})
+	SetCookieWithTransportSecurity(w, SessionCookieName, "", "/", time.Time{}, -1, isHTTPS)
 }
 
 func ParseDeviceLabel(userAgent string) string {

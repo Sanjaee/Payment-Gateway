@@ -69,6 +69,8 @@ export const InvoiceSchema = z.object({
   deposit_address: z.string(),
   script_type: z.enum(['bip84', 'bip86']),
   derivation_index: z.number(),
+  qr: z.string().optional().default(''),
+  invoice_url: z.string().optional().default(''),
   status: z.enum([
     'pending',
     'detected',
@@ -113,6 +115,10 @@ export const WithdrawalSchema = z.object({
   amount_sats: z.number(),
   fee_sats: z.number(),
   fee_rate_sat_vb: z.number(),
+  platform_fee_sats: z.number().optional().default(0),
+  platform_fee_address: z.string().optional().default(''),
+  platform_fee_index: z.number().nullable().optional(),
+  platform_fee_bps: z.number().optional().default(0),
   change_address: z.string(),
   change_index: z.number().nullable().optional(),
   change_sats: z.number(),
@@ -161,7 +167,8 @@ export const AuthMeSchema = z.object({
   csrf_token: z.string(),
   has_wallet: z.boolean(),
   wallet: WalletSummarySchema.nullable().optional(),
-  network: z.enum(['regtest', 'signet', 'mainnet'])
+  network: z.enum(['regtest', 'signet', 'mainnet']),
+  is_admin: z.boolean().optional().default(false)
 });
 
 export type WalletSummary = z.infer<typeof WalletSummarySchema>;

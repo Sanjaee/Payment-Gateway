@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { Toaster } from '@/components/ui/Toaster';
 import { useThemeStore } from '@/lib/stores/themeStore';
 
 export function Providers({ children }: { children: React.ReactNode }) {
@@ -24,5 +25,10 @@ export function Providers({ children }: { children: React.ReactNode }) {
     document.documentElement.classList.toggle('dark', theme === 'dark');
   }, [theme]);
 
-  return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+  return (
+    <QueryClientProvider client={queryClient}>
+      {children}
+      <Toaster />
+    </QueryClientProvider>
+  );
 }

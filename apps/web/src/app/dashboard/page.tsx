@@ -1,10 +1,12 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDownLeft, ArrowUpRight, ExternalLink, Hammer, RefreshCw } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, ExternalLink, Eye, EyeOff, Hammer, RefreshCw } from 'lucide-react';
 import { DashboardShell } from '@/components/layout/DashboardShell';
+import { DepositModal } from '@/components/dashboard/DepositModal';
+import { WithdrawModal } from '@/components/dashboard/WithdrawModal';
 import {
   Badge,
   Button,
@@ -33,9 +35,34 @@ interface OverviewResp {
   recent_invoices: InvoiceRecord[];
 }
 
+const HIDE_BALANCE_STORAGE_KEY = 'btc_gw_hide_balance';
+
 export default function DashboardPage() {
   const queryClient = useQueryClient();
   const [mining, setMining] = useState(false);
+  const [hideBalance, setHideBalance] = useState(false);
+  const [depositOpen, setDepositOpen] = useState(false);
+  const [withdrawOpen, setWithdrawOpen] = useState(false);
+
+  useEffect(() => {
+    try {
+      setHideBalance(window.localStorage.getItem(HIDE_BALANCE_STORAGE_KEY) === 'true');
+    } catch {
+      // Ignore storage access failures in restricted environments.
+    }
+  }, []);
+
+  const toggleHideBalance = () => {
+    setHideBalance((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(HIDE_BALANCE_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage access failures in restricted environments.
+      }
+      return next;
+    });
+  };
 
   const { data, isLoading, refetch } = useQuery({
     queryKey: ['dashboard-overview'],
@@ -81,76 +108,85 @@ export default function DashboardPage() {
         </div>
 
         {isLoading || !data ? (
-          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {[1, 2, 3, 4].map((i) => (
-              <Card key={i} className="h-28 animate-pulse" >
-                <div />
-              </Card>
-            ))}
+          <div className="space-y-4">
+            <Card className="h-44 animate-pulse">
+              <div />
+            </Card>
+            <div className="grid sm:grid-cols-3 gap-4">
+              {[1, 2, 3].map((i) => (
+                <Card key={i} className="h-20 animate-pulse">
+                  <div />
+                </Card>
+              ))}
+            </div>
           </div>
         ) : (
           <>
-            <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-4">
-              <Card>
-                <CardHeader className="pb-1">
-                  <CardDescription>Total BTC Balance</CardDescription>
-                  <CardTitle className="text-2xl font-semibold tracking-tight tabular-nums" data-testid="total-btc-balance">
-                    {formatBtcFromSats(data.balances.total_sats)} BTC
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="text-xs text-[var(--fg-muted)]">
-                  {formatSats(data.balances.total_sats)} sats
-                </CardContent>
-              </Card>
+            <Card className="p-6">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-medium text-[var(--fg-muted)]">Estimated Balance</span>
+                    <button
+                      type="button"
+                      onClick={toggleHideBalance}
+                      aria-label={hideBalance ? 'Show balance' : 'Hide balance'}
+                      aria-pressed={hideBalance}
+                      title={hideBalance ? 'Show balance' : 'Hide balance'}
+                      data-testid="toggle-balance-visibility"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--fg-muted)] transition-colors hover:bg-[var(--surface-muted)] hover:text-[var(--fg)] cursor-pointer"
+                    >
+                      {hideBalance ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                  <div
+                    className="mt-2 text-3xl sm:text-4xl font-semibold tracking-tight tabular-nums leading-tight"
+                    data-testid="total-btc-balance"
+                  >
+                    {hideBalance ? '******** BTC' : `${formatBtcFromSats(data.balances.total_sats)} BTC`}
+                  </div>
+                  <div className="mt-1 text-sm text-[var(--fg-muted)] tabular-nums">
+                    {hideBalance ? '****** sats' : `${formatSats(data.balances.total_sats)} sats`}
+                  </div>
+                </div>
 
-              <Card>
-                <CardHeader className="pb-1">
-                  <CardDescription>Available (Confirmed)</CardDescription>
-                  <CardTitle className="text-2xl font-semibold tracking-tight tabular-nums text-emerald-400">
-                    {formatBtcFromSats(data.balances.confirmed_sats)} BTC
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="text-xs text-[var(--fg-muted)]">
-                  {formatSats(data.balances.confirmed_sats)} sats spendable
-                </CardContent>
-              </Card>
+                <div className="flex items-center gap-2">
+                  <Button type="button" variant="secondary" size="sm" onClick={() => setDepositOpen(true)}>
+                    <ArrowDownLeft className="h-3.5 w-3.5" /> Deposit
+                  </Button>
+                  <Button type="button" variant="primary" size="sm" onClick={() => setWithdrawOpen(true)}>
+                    <ArrowUpRight className="h-3.5 w-3.5" /> Withdraw
+                  </Button>
+                </div>
+              </div>
 
-              <Card>
-                <CardHeader className="pb-1">
-                  <CardDescription>Pending (Mempool)</CardDescription>
-                  <CardTitle className="text-2xl font-semibold tracking-tight tabular-nums text-amber-400">
-                    {formatBtcFromSats(data.balances.unconfirmed_sats)} BTC
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="text-xs text-[var(--fg-muted)]">
-                  {formatSats(data.balances.unconfirmed_sats)} sats awaiting conf
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader className="pb-1">
-                  <CardDescription>Total Received (Ledger)</CardDescription>
-                  <CardTitle className="text-2xl font-semibold tracking-tight tabular-nums">
-                    {formatBtcFromSats(data.balances.total_received_sats)} BTC
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="text-xs text-[var(--fg-muted)]">
-                  {formatSats(data.balances.total_received_sats)} sats
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader className="pb-1">
-                  <CardDescription>Total Withdrawn</CardDescription>
-                  <CardTitle className="text-2xl font-semibold tracking-tight tabular-nums">
-                    {formatBtcFromSats(data.balances.total_withdrawn_sats)} BTC
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="text-xs text-[var(--fg-muted)]">
-                  {formatSats(data.balances.total_withdrawn_sats)} sats
-                </CardContent>
-              </Card>
-            </div>
+              <div className="mt-6 pt-4 border-t border-[var(--border)] grid grid-cols-2 sm:grid-cols-4 gap-4">
+                <div>
+                  <div className="text-xs text-[var(--fg-muted)]">Available (Confirmed)</div>
+                  <div className="mt-1 text-sm font-semibold tracking-tight tabular-nums text-emerald-400">
+                    {hideBalance ? '****** BTC' : `${formatBtcFromSats(data.balances.confirmed_sats)} BTC`}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-[var(--fg-muted)]">Pending (Mempool)</div>
+                  <div className="mt-1 text-sm font-semibold tracking-tight tabular-nums text-amber-400">
+                    {hideBalance ? '****** BTC' : `${formatBtcFromSats(data.balances.unconfirmed_sats)} BTC`}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-[var(--fg-muted)]">Total Received</div>
+                  <div className="mt-1 text-sm font-semibold tracking-tight tabular-nums">
+                    {hideBalance ? '****** BTC' : `${formatBtcFromSats(data.balances.total_received_sats)} BTC`}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-[var(--fg-muted)]">Total Withdrawn</div>
+                  <div className="mt-1 text-sm font-semibold tracking-tight tabular-nums">
+                    {hideBalance ? '****** BTC' : `${formatBtcFromSats(data.balances.total_withdrawn_sats)} BTC`}
+                  </div>
+                </div>
+              </div>
+            </Card>
 
             <div className="grid sm:grid-cols-3 gap-4">
               <Card className="p-4 flex items-center justify-between">
@@ -283,6 +319,9 @@ export default function DashboardPage() {
           </>
         )}
       </div>
+
+      <DepositModal open={depositOpen} onClose={() => setDepositOpen(false)} />
+      <WithdrawModal open={withdrawOpen} onClose={() => setWithdrawOpen(false)} />
     </DashboardShell>
   );
 }

@@ -109,3 +109,16 @@ func TestHTTPMiddlewareAllowsWebSocketAndSSE(t *testing.T) {
 		t.Fatalf("unexpected sse body: %q", string(bodyBytes))
 	}
 }
+
+func TestRedactSecretsAndRequestIDValidation(t *testing.T) {
+	redacted := RedactSecrets("key=sk_live_abc1234567890 xprv9s21ZrQH143K2x")
+	if strings.Contains(redacted, "abc1234567890") || strings.Contains(redacted, "9s21ZrQH143K2x") {
+		t.Fatalf("expected secrets redacted, got %q", redacted)
+	}
+	if !requestIDRe.MatchString("req-123_abc.4") {
+		t.Fatal("expected valid request ID to match")
+	}
+	if requestIDRe.MatchString("bad\nid\r\ninject") {
+		t.Fatal("expected newline-injected request ID to be rejected")
+	}
+}

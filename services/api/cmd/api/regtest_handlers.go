@@ -31,7 +31,7 @@ func (s *Server) handleRegtestMine(w http.ResponseWriter, r *http.Request) {
 	if targetAddr == "" {
 		minerAddr, err := s.rpc.EnsureRegtestMinerWallet(r.Context(), s.cfg.RegtestMinerWallet)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "miner_wallet_error", err.Error())
+			s.writeInternalError(w, r, "miner_wallet_error", err)
 			return
 		}
 		targetAddr = minerAddr
@@ -42,7 +42,7 @@ func (s *Server) handleRegtestMine(w http.ResponseWriter, r *http.Request) {
 
 	hashes, err := s.rpc.GenerateToAddress(r.Context(), req.Blocks, targetAddr)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "mine_failed", err.Error())
+		s.writeInternalError(w, r, "mine_failed", err)
 		return
 	}
 
@@ -79,13 +79,13 @@ func (s *Server) handleRegtestFaucet(w http.ResponseWriter, r *http.Request) {
 
 	minerAddr, err := s.rpc.EnsureRegtestMinerWallet(r.Context(), s.cfg.RegtestMinerWallet)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "miner_wallet_error", err.Error())
+		s.writeInternalError(w, r, "miner_wallet_error", err)
 		return
 	}
 
 	txid, err := s.rpc.SendToAddress(r.Context(), s.cfg.RegtestMinerWallet, strings.TrimSpace(req.Address), strings.TrimSpace(req.AmountBTC))
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "faucet_send_failed", err.Error())
+		s.writeInternalError(w, r, "faucet_send_failed", err)
 		return
 	}
 
@@ -100,6 +100,9 @@ func (s *Server) handleRegtestFaucet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var minedHashes []string
+	if req.MineBlocks > 50 {
+		req.MineBlocks = 50
+	}
 	if req.MineBlocks > 0 {
 		minedHashes, _ = s.rpc.GenerateToAddress(r.Context(), req.MineBlocks, minerAddr)
 		_ = scanner.SyncToTip(r.Context())

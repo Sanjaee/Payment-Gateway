@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { Check, Copy, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
+export { SlideTransition, type SlideDirection } from '@/components/ui/SlideTransition';
 
 export function Button({
   children,
@@ -311,28 +312,79 @@ export function Modal({
   open,
   onClose,
   title,
+  maxWidthClass = 'max-w-lg',
   children
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
+  maxWidthClass?: string;
   children: React.ReactNode;
 }) {
-  if (!open) return null;
+  const [rendered, setRendered] = useState(open);
+  const [closing, setClosing] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setRendered(true);
+      setClosing(false);
+      return;
+    }
+    if (!rendered) return;
+    setClosing(true);
+    const timer = window.setTimeout(() => {
+      setRendered(false);
+      setClosing(false);
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [open, rendered]);
+
+  useEffect(() => {
+    if (!rendered || closing) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [rendered, closing, onClose]);
+
+  if (!rendered) return null;
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-lg rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-2xl">
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+      className={cn(
+        'fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs',
+        closing ? 'animate-popup-backdrop-out' : 'animate-popup-backdrop-in'
+      )}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        className={cn(
+          'w-full rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-2xl overflow-hidden transition-[max-width] duration-200 ease-out',
+          closing ? 'animate-popup-card-out' : 'animate-popup-card-in',
+          maxWidthClass
+        )}
+      >
         <div className="flex items-center justify-between border-b border-[var(--border)] px-5 py-4">
           <h3 className="text-base font-semibold text-[var(--fg)]">{title}</h3>
           <button
             type="button"
+            aria-label="Close"
             onClick={onClose}
-            className="rounded-md p-1 text-[var(--fg-muted)] hover:bg-[var(--surface-muted)]"
+            className="rounded-md p-1 text-[var(--fg-muted)] hover:bg-[var(--surface-muted)] cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="p-5">{children}</div>
+        <div className="p-5 max-h-[82vh] overflow-y-auto overflow-x-hidden">{children}</div>
       </div>
     </div>
   );

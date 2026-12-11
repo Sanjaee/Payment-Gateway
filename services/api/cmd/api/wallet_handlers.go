@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -63,6 +64,10 @@ func (s *Server) handleRegisterWallet(w http.ResponseWriter, r *http.Request) {
 		UserAgent:          r.UserAgent(),
 	})
 	if err != nil {
+		if errors.Is(err, repository.ErrWalletImmutable) {
+			writeError(w, http.StatusConflict, "wallet_immutable", err.Error())
+			return
+		}
 		writeError(w, http.StatusBadRequest, "wallet_register_failed", err.Error())
 		return
 	}
@@ -79,7 +84,7 @@ func (s *Server) handleGetMyWallet(w http.ResponseWriter, r *http.Request) {
 	}
 	balances, err := s.repo.GetWalletBalances(r.Context(), wallet.ID, s.cfg.Network)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "balance_error", err.Error())
+		s.writeInternalError(w, r, "balance_error", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -119,7 +124,7 @@ func (s *Server) handleListWalletAddresses(w http.ResponseWriter, r *http.Reques
 	}
 	addrs, err := s.repo.ListWalletAddresses(r.Context(), wallet.ID, s.cfg.Network, 100)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "addresses_error", err.Error())
+		s.writeInternalError(w, r, "addresses_error", err)
 		return
 	}
 	if addrs == nil {
@@ -137,7 +142,7 @@ func (s *Server) handleListUTXOs(w http.ResponseWriter, r *http.Request) {
 	}
 	utxos, err := s.repo.ListUTXOs(r.Context(), wallet.ID, s.cfg.Network)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "utxo_error", err.Error())
+		s.writeInternalError(w, r, "utxo_error", err)
 		return
 	}
 	if utxos == nil {

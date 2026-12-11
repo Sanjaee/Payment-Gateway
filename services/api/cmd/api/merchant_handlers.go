@@ -8,6 +8,7 @@ import (
 	"btc-gateway/api/internal/auth"
 	"btc-gateway/api/internal/rates"
 	"btc-gateway/api/internal/repository"
+	"btc-gateway/api/internal/security"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -26,7 +27,7 @@ func (s *Server) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.SessionUserFromContext(r.Context())
 	keys, err := s.repo.ListAPIKeys(r.Context(), u.MerchantID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "api_keys_error", err.Error())
+		s.writeInternalError(w, r, "api_keys_error", err)
 		return
 	}
 	if keys == nil {
@@ -119,7 +120,7 @@ func (s *Server) handleListIPAllowlists(w http.ResponseWriter, r *http.Request) 
 	u, _ := auth.SessionUserFromContext(r.Context())
 	entries, err := s.repo.ListIPAllowlists(r.Context(), u.MerchantID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "allowlist_error", err.Error())
+		s.writeInternalError(w, r, "allowlist_error", err)
 		return
 	}
 	if entries == nil {
@@ -193,7 +194,7 @@ func (s *Server) handleListWebhookEndpoints(w http.ResponseWriter, r *http.Reque
 	u, _ := auth.SessionUserFromContext(r.Context())
 	eps, err := s.repo.ListWebhookEndpoints(r.Context(), u.MerchantID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "webhooks_error", err.Error())
+		s.writeInternalError(w, r, "webhooks_error", err)
 		return
 	}
 	if eps == nil {
@@ -213,8 +214,8 @@ func (s *Server) handleCreateWebhookEndpoint(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	if !strings.HasPrefix(req.URL, "http://") && !strings.HasPrefix(req.URL, "https://") {
-		writeError(w, http.StatusBadRequest, "invalid_url", "URL must start with http:// or https://")
+	if err := security.ValidateWebhookURL(req.URL, s.cfg.Network); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_url", err.Error())
 		return
 	}
 	ep, secret, err := s.repo.CreateWebhookEndpoint(r.Context(), u.UserID, u.MerchantID, s.cfg.Network, req.URL, req.Description, req.Events, s.cfg.WebhookEncKey)
@@ -297,7 +298,7 @@ func (s *Server) handleListWebhookDeliveries(w http.ResponseWriter, r *http.Requ
 	u, _ := auth.SessionUserFromContext(r.Context())
 	list, err := s.repo.ListWebhookDeliveries(r.Context(), u.MerchantID, 100)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "deliveries_error", err.Error())
+		s.writeInternalError(w, r, "deliveries_error", err)
 		return
 	}
 	if list == nil {
@@ -352,6 +353,22 @@ func (s *Server) handleUpdateBranding(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_quote_validity", "quote_validity_minutes must be 5..120")
 		return
 	}
+	if err := security.ValidatePublicURL(req.LogoURL, s.cfg.Network, true); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_logo_url", err.Error())
+		return
+	}
+	if strings.TrimSpace(req.PrimaryColor) != "" {
+		if err := security.ValidateHexColor(req.PrimaryColor); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_color", err.Error())
+			return
+		}
+	}
+	if strings.TrimSpace(req.AccentColor) != "" {
+		if err := security.ValidateHexColor(req.AccentColor); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_color", err.Error())
+			return
+		}
+	}
 	updated, err := s.repo.UpdateMerchantBranding(r.Context(), u.MerchantID, req)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "update_branding_failed", err.Error())
@@ -390,7 +407,7 @@ func (s *Server) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
 	actionPrefix := r.URL.Query().Get("action")
 	logs, err := s.repo.ListAuditLogs(r.Context(), u.MerchantID, actionPrefix, 100)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "audit_logs_error", err.Error())
+		s.writeInternalError(w, r, "audit_logs_error", err)
 		return
 	}
 	if logs == nil {

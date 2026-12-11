@@ -54,20 +54,32 @@ Authorization: Bearer pk_test_...:sk_test_...`
   },
   {
     id: 'create-invoice',
-    title: 'Create Invoice',
-    summary: 'POST /v1/invoices — convert exact BTC amount to integer satoshis and generate unique address.',
-    body: 'Derives the next unused HD deposit address, converts the BTC amount to integer satoshis, starts Bitcoin Core mempool/block monitoring, and returns the hosted checkout URL.',
-    codeLabel: 'Request & Response',
+    title: 'Create Invoice / White-Label API',
+    summary: 'POST /v1/invoices — mode "invoice" returns invoice_url (/checkout/{id}) without qr; mode "whitelabel" returns pure JSON with qr and no invoice_url.',
+    body: 'Derives the next unused HD deposit address, converts the BTC amount to integer satoshis, and starts Bitcoin Core mempool/block monitoring. When White-Label is NOT enabled (default mode: "invoice"), the response returns invoice_url ("http://localhost:3000/checkout/{id}") without a qr field. When White-Label IS enabled (mode: "whitelabel" or white_label: true), there is no hosted page—it returns pure JSON with the BIP21 qr field so you can build your own UI.',
+    codeLabel: 'Request & Modes',
     code: `POST /v1/invoices
 Idempotency-Key: order-10001-create
 
+// 1. Standard Invoice (Hosted Page: returns "invoice_url", NO "qr" field)
 {
   "external_id": "ORDER-10001",
   "amount": "0.001",
+  "mode": "invoice",
   "description": "Order Payment",
   "script_type": "bip84",
   "success_url": "https://merchant.com/success",
   "cancel_url": "https://merchant.com/cancel"
+}
+
+// 2. White-Label Pure API (Custom UI: returns "qr" field, NO "invoice_url")
+{
+  "external_id": "ORDER-10001",
+  "amount": "0.001",
+  "mode": "whitelabel",
+  "white_label": true,
+  "description": "Order Payment",
+  "script_type": "bip84"
 }`
   },
   {

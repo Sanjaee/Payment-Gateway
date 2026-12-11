@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -67,6 +66,12 @@ func (r *Repository) ApplyMigrations(ctx context.Context, dir string) error {
 	}
 	sort.Strings(files)
 
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return fmt.Errorf("open migrations root %q: %w", dir, err)
+	}
+	defer root.Close()
+
 	for _, fname := range files {
 		var exists bool
 		err := conn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = $1)`, fname).Scan(&exists)
@@ -77,7 +82,7 @@ func (r *Repository) ApplyMigrations(ctx context.Context, dir string) error {
 			continue
 		}
 
-		sqlBytes, err := os.ReadFile(filepath.Join(dir, fname))
+		sqlBytes, err := root.ReadFile(fname)
 		if err != nil {
 			return fmt.Errorf("read migration %s: %w", fname, err)
 		}

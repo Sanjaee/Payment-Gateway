@@ -21,6 +21,7 @@ import (
 
 var (
 	secretPattern = regexp.MustCompile(`(?i)(sk_live_[a-z0-9]+|sk_test_[a-z0-9]+|whsec_[a-z0-9]+|xprv[1-9A-HJ-NP-Za-km-z]+|tprv[1-9A-HJ-NP-Za-km-z]+|bearer\s+[a-z0-9._-]+)`)
+	requestIDRe   = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,64}$`)
 )
 
 // RedactSecrets masks sensitive tokens, API secrets, webhook secrets, and private keys before logging.
@@ -33,10 +34,20 @@ func RedactSecrets(input string) string {
 	})
 }
 
-func NewLogger(serviceName, network string) *slog.Logger {
-	handler := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+func newRedactingJSONHandler(out *os.File) slog.Handler {
+	return slog.NewJSONHandler(out, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
+		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+			if a.Value.Kind() == slog.KindString {
+				a.Value = slog.StringValue(RedactSecrets(a.Value.String()))
+			}
+			return a
+		},
 	})
+}
+
+func NewLogger(serviceName, network string) *slog.Logger {
+	handler := newRedactingJSONHandler(os.Stdout)
 	logger := slog.New(handler).With(
 		slog.String("service", serviceName),
 		slog.String("network", network),
@@ -99,7 +110,7 @@ func HTTPMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			reqID := strings.TrimSpace(r.Header.Get("X-Request-ID"))
-			if reqID == "" {
+			if !requestIDRe.MatchString(reqID) {
 				reqID = uuid.NewString()
 			}
 			w.Header().Set("X-Request-ID", reqID)

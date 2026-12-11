@@ -80,7 +80,9 @@ type InvoiceRecord struct {
 	ExchangeRate          string                 `json:"-"`
 	ExchangeRateSource    string                 `json:"-"`
 	Status                string                 `json:"status"`
-	CheckoutURL           string                 `json:"checkout_url"`
+	QR                    string                 `json:"qr,omitempty"`
+	InvoiceURL            string                 `json:"invoice_url,omitempty"`
+	CheckoutURL           string                 `json:"checkout_url,omitempty"`
 	SuccessURL            string                 `json:"success_url"`
 	CancelURL             string                 `json:"cancel_url"`
 	ExpiresAt             time.Time              `json:"expires_at"`
@@ -112,6 +114,13 @@ func (rec *InvoiceRecord) PopulateDerivedAmounts() {
 		rec.OverpaidSats = 0
 	}
 	rec.OverpaidBTC = rates.SatoshisToBTCString(rec.OverpaidSats)
+	if rec.DepositAddress != "" {
+		qrAmount := rec.BTCAmount
+		if rec.ReceivedSats > 0 && rec.RemainingSats > 0 {
+			qrAmount = rec.RemainingBTC
+		}
+		rec.QR = fmt.Sprintf("bitcoin:%s?amount=%s", rec.DepositAddress, qrAmount)
+	}
 }
 
 // ComputeInvoiceStatus evaluates the canonical payment state machine purely from integer satoshi totals and timestamps.
@@ -208,7 +217,11 @@ func (r *Repository) CreateInvoiceAtomic(ctx context.Context, in CreateInvoiceIn
 	var depositAddress string
 	var assignedIdx int
 	for {
-		derived, derr := address.DeriveAddress(in.ScriptType, accountXpub, in.Network, "external", uint32(nextExtIdx))
+		safeIdx, idxErr := address.SafeBIP32Index(nextExtIdx)
+		if idxErr != nil {
+			return InvoiceRecord{}, idxErr
+		}
+		derived, derr := address.DeriveAddress(in.ScriptType, accountXpub, in.Network, "external", safeIdx)
 		if derr != nil {
 			return InvoiceRecord{}, derr
 		}
@@ -297,7 +310,7 @@ func (r *Repository) CreateInvoiceAtomic(ctx context.Context, in CreateInvoiceIn
 		return InvoiceRecord{}, fmt.Errorf("insert invoice: %w", err)
 	}
 
-	checkoutURL := strings.TrimRight(in.PublicBaseURL, "/") + "/checkout/" + pubID
+	invoiceURL := strings.TrimRight(in.PublicBaseURL, "/") + "/checkout/" + pubID
 	rec.PublicID = pubID
 	rec.MerchantID = in.MerchantID
 	rec.Network = in.Network
@@ -307,14 +320,15 @@ func (r *Repository) CreateInvoiceAtomic(ctx context.Context, in CreateInvoiceIn
 	rec.RequestedAmount = in.RequestedAmountStr
 	rec.RequiredSats = in.RequiredSats
 	rec.RequiredConfirmations = in.RequiredConfirmations
-	rec.PopulateDerivedAmounts()
 	rec.DepositAddress = depositAddress
+	rec.PopulateDerivedAmounts()
 	rec.ScriptType = in.ScriptType
 	rec.DerivationIndex = assignedIdx
 	rec.ExchangeRate = in.RateNumeric
 	rec.ExchangeRateSource = in.RateSource
 	rec.Status = "pending"
-	rec.CheckoutURL = checkoutURL
+	rec.InvoiceURL = invoiceURL
+	rec.CheckoutURL = invoiceURL
 	rec.SuccessURL = strings.TrimSpace(in.SuccessURL)
 	rec.CancelURL = strings.TrimSpace(in.CancelURL)
 	rec.ExpiresAt = in.ExpiresAt
@@ -327,6 +341,8 @@ func (r *Repository) CreateInvoiceAtomic(ctx context.Context, in CreateInvoiceIn
 		"required_sats":  rec.RequiredSats,
 		"remaining_sats": rec.RemainingSats,
 		"btc_address":    rec.DepositAddress,
+		"qr":             rec.QR,
+		"invoice_url":    rec.InvoiceURL,
 		"checkout_url":   rec.CheckoutURL,
 		"expires_at":     rec.ExpiresAt.UTC().Format(time.RFC3339),
 	}); err != nil {
@@ -390,7 +406,9 @@ func (r *Repository) GetInvoiceByPublicID(ctx context.Context, merchantID *uuid.
 		rec.RequestedAmount = "0"
 	}
 	rec.PopulateDerivedAmounts()
-	rec.CheckoutURL = strings.TrimRight(publicBaseURL, "/") + "/checkout/" + rec.PublicID
+	invoiceURL := strings.TrimRight(publicBaseURL, "/") + "/checkout/" + rec.PublicID
+	rec.InvoiceURL = invoiceURL
+	rec.CheckoutURL = invoiceURL
 
 	rec.Payments = []InvoicePaymentRecord{}
 	pRows, err := r.pool.Query(ctx, `

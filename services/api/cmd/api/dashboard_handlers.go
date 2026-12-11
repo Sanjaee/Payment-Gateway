@@ -25,12 +25,12 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 
 	balances, err := s.repo.GetWalletBalances(r.Context(), wallet.ID, s.cfg.Network)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "balance_error", err.Error())
+		s.writeInternalError(w, r, "balance_error", err)
 		return
 	}
 	invCounts, err := s.repo.GetInvoiceCounts(r.Context(), u.MerchantID, s.cfg.Network)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "invoice_counts_error", err.Error())
+		s.writeInternalError(w, r, "invoice_counts_error", err)
 		return
 	}
 	recentTxs, _ := s.repo.ListWalletTransactions(r.Context(), wallet.ID, s.cfg.Network, 10)
@@ -62,7 +62,7 @@ func (s *Server) handleListTransactions(w http.ResponseWriter, r *http.Request) 
 	}
 	txs, err := s.repo.ListWalletTransactions(r.Context(), wallet.ID, s.cfg.Network, 100)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "transactions_error", err.Error())
+		s.writeInternalError(w, r, "transactions_error", err)
 		return
 	}
 	if txs == nil {
@@ -76,7 +76,7 @@ func (s *Server) handleDashboardListInvoices(w http.ResponseWriter, r *http.Requ
 	status := r.URL.Query().Get("status")
 	list, err := s.repo.ListInvoices(r.Context(), u.MerchantID, s.cfg.Network, status, 100)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "list_invoices_error", err.Error())
+		s.writeInternalError(w, r, "list_invoices_error", err)
 		return
 	}
 	if list == nil {

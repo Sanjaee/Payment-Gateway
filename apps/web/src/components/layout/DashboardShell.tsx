@@ -8,6 +8,7 @@ import {
   Activity,
   ArrowUpRight,
   BookOpen,
+  Coins,
   FileText,
   Globe,
   KeyRound,
@@ -28,25 +29,27 @@ import {
 } from 'lucide-react';
 import { apiRequest, fetchAuthMe } from '@/lib/api/client';
 import { connectGatewayWebSocket } from '@/lib/api/ws';
+import { toast } from '@/lib/stores/toastStore';
 import { useThemeStore } from '@/lib/stores/themeStore';
 import { useVaultStore } from '@/lib/stores/vaultStore';
-import { cn } from '@/lib/utils';
+import { cn, formatBtcFromSats } from '@/lib/utils';
 import { Badge, Button } from '@/components/ui/primitives';
 
 const NAV_ITEMS = [
   { href: '/dashboard', label: 'Overview', icon: LayoutDashboard },
-  { href: '/wallet', label: 'Wallet', icon: Wallet },
   { href: '/invoices', label: 'Invoices', icon: FileText },
   { href: '/transactions', label: 'Transactions', icon: Activity },
-  { href: '/withdrawals', label: 'Withdrawals', icon: ArrowUpRight },
   { href: '/api-keys', label: 'API Keys', icon: KeyRound },
   { href: '/ip-allowlist', label: 'IP Allowlist', icon: Globe },
   { href: '/webhooks', label: 'Webhooks', icon: Webhook },
   { href: '/developers', label: 'Developers', icon: BookOpen },
-  { href: '/white-label', label: 'White-Label Settings', icon: Palette },
   { href: '/security', label: 'Security', icon: ShieldCheck },
   { href: '/settings', label: 'Settings', icon: Settings }
 ];
+
+const ADMIN_NAV_ITEMS = [{ href: '/platform-fees', label: 'Platform Fees', icon: Coins }];
+
+const notifiedIncomingTxids = new Set<string>();
 
 export function DashboardShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -83,7 +86,26 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
           void queryClient.invalidateQueries({ queryKey: ['withdrawals'] });
         }
       },
-      onEvent: () => {
+      onEvent: (evt) => {
+        if (
+          (evt.event === 'wallet.transaction.detected' ||
+            evt.event === 'wallet.transaction.confirming' ||
+            evt.event === 'wallet.transaction.confirmed') &&
+          evt.data?.direction === 'incoming'
+        ) {
+          const amountSats = Number(evt.data?.amount_sats ?? 0);
+          const txid = String(evt.data?.txid ?? '');
+          const dedupKey = txid || `seq:${evt.seq}`;
+          if (amountSats > 0 && !notifiedIncomingTxids.has(dedupKey)) {
+            notifiedIncomingTxids.add(dedupKey);
+            toast({
+              title: 'BTC Received',
+              description: `+${formatBtcFromSats(amountSats)} BTC`,
+              actionLabel: 'View',
+              onAction: () => router.push('/transactions')
+            });
+          }
+        }
         void queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
         void queryClient.invalidateQueries({ queryKey: ['wallet-me'] });
         void queryClient.invalidateQueries({ queryKey: ['invoices'] });
@@ -92,7 +114,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
       }
     });
     return disconnect;
-  }, [me?.has_wallet, queryClient, setWsConnected]);
+  }, [me?.has_wallet, queryClient, router, setWsConnected]);
 
   const handleLogout = async () => {
     lockVault();
@@ -125,7 +147,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
       </div>
 
       <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
-        {NAV_ITEMS.map((item) => {
+        {[...NAV_ITEMS, ...(me.is_admin ? ADMIN_NAV_ITEMS : [])].map((item) => {
           const active = pathname === item.href || pathname.startsWith(item.href + '/');
           const Icon = item.icon;
           return (

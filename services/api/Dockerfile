@@ -10,12 +10,14 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -o /out/api ./cmd/api \
  && CGO_ENABLED=0 GOOS=linux go build -trimpath -o /out/listener ./cmd/listener
 
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates tzdata
+RUN apk add --no-cache ca-certificates tzdata \
+ && adduser -D -H -u 10001 appuser
 WORKDIR /app
 
 COPY --from=builder /out/api /usr/local/bin/api
 COPY --from=builder /out/listener /usr/local/bin/listener
-COPY migrations /app/migrations
+COPY --chown=appuser:appuser migrations /app/migrations
 
+USER appuser
 EXPOSE 8081
 ENTRYPOINT ["/usr/local/bin/api"]

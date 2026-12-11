@@ -5,6 +5,10 @@ import { mnemonicToMasterSeed } from '@/lib/bitcoin/mnemonic';
 import { zeroBytes } from '@/lib/bitcoin/derivation';
 import { unlockVault } from '@/lib/bitcoin/vault';
 
+const VAULT_IDLE_LOCK_MS = 10 * 60 * 1000;
+let idleLockTimer: ReturnType<typeof setTimeout> | null = null;
+let unloadBound = false;
+
 interface VaultState {
   isUnlocked: boolean;
   unlockedWalletId: string | null;
@@ -30,6 +34,18 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     const seed = await mnemonicToMasterSeed(mnemonic, passphrase);
     const prevSeed = get().seed;
     if (prevSeed) zeroBytes(prevSeed);
+    if (idleLockTimer) clearTimeout(idleLockTimer);
+    if (typeof window !== 'undefined') {
+      idleLockTimer = setTimeout(() => {
+        get().lockVault();
+      }, VAULT_IDLE_LOCK_MS);
+      if (!unloadBound) {
+        unloadBound = true;
+        window.addEventListener('beforeunload', () => {
+          useVaultStore.getState().lockVault();
+        });
+      }
+    }
     set({
       isUnlocked: true,
       unlockedWalletId: walletId,
@@ -37,6 +53,10 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     });
   },
   lockVault: () => {
+    if (idleLockTimer) {
+      clearTimeout(idleLockTimer);
+      idleLockTimer = null;
+    }
     const prev = get().seed;
     if (prev) zeroBytes(prev);
     set({

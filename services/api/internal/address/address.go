@@ -2,6 +2,7 @@ package address
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 
@@ -28,6 +29,24 @@ var (
 	bip84DescriptorRegex = regexp.MustCompile(`^wpkh\(\[([0-9a-fA-F]{8})/84'/([01])'/(\d+)'\]([xt]pub[1-9A-HJ-NP-Za-km-z]+)/(0|1)/\*\)(?:#[0-9a-z]{8})?$`)
 	bip86DescriptorRegex = regexp.MustCompile(`^tr\(\[([0-9a-fA-F]{8})/86'/([01])'/(\d+)'\]([xt]pub[1-9A-HJ-NP-Za-km-z]+)/(0|1)/\*\)(?:#[0-9a-z]{8})?$`)
 )
+
+const MaxNonHardenedBIP32Index = 0x7fffffff
+
+// SafeBIP32Index validates and converts a non-hardened BIP32 derivation index into uint32.
+func SafeBIP32Index(idx int) (uint32, error) {
+	if idx < 0 || idx > MaxNonHardenedBIP32Index {
+		return 0, fmt.Errorf("BIP32 derivation index %d out of range [0, %d]", idx, MaxNonHardenedBIP32Index)
+	}
+	return uint32(idx), nil
+}
+
+// SafeUint32 validates and converts a non-negative int into uint32 without integer overflow.
+func SafeUint32(n int) (uint32, error) {
+	if n < 0 || uint64(n) > math.MaxUint32 {
+		return 0, fmt.Errorf("integer %d out of uint32 range", n)
+	}
+	return uint32(n), nil
+}
 
 func NetworkParams(network string) (*chaincfg.Params, uint32, error) {
 	switch network {

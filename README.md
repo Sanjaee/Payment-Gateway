@@ -1,4 +1,4 @@
-# BTC Gateway — Non-Custodial White-Label Bitcoin Payment Infrastructure
+# Zacrypt — Non-Custodial White-Label Bitcoin Payment Infrastructure
 
 Production-oriented, non-custodial Bitcoin payment gateway inspired by Midtrans, Xendit, and Coinbase Commerce, built with **Next.js App Router (TypeScript)**, **Go (Golang)**, **PostgreSQL**, **Redis**, **Bitcoin Core (Regtest / Signet / Mainnet)**, and **Nginx**.
 

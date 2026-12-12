@@ -36,6 +36,7 @@ import {
   Label,
   Textarea
 } from '@/components/ui/primitives';
+import { Checkbox } from '@/components/ui/checkbox';
 
 type Step = 'choose' | 'backup' | 'verify' | 'password' | 'phantom';
 
@@ -335,14 +336,13 @@ export default function OnboardingPage() {
               </div>
 
               <label className="flex items-start gap-2.5 text-xs text-[var(--fg-muted)] cursor-pointer">
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={ackRisk}
-                  onChange={(e) => setAckRisk(e.target.checked)}
+                  onCheckedChange={(v) => setAckRisk(v === true)}
                   className="mt-0.5"
                 />
                 <span>
-                  I understand this recovery phrase controls my funds, is shown only once, and cannot be recovered by BTC Gateway or Google if lost.
+                  I understand this recovery phrase controls my funds, is shown only once, and cannot be recovered by Zacrypt or Google if lost.
                 </span>
               </label>
 

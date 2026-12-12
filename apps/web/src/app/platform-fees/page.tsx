@@ -14,9 +14,15 @@ import {
   CardHeader,
   CardTitle,
   CopyButton,
-  Select,
   StatusBadge
 } from '@/components/ui/primitives';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue
+} from '@/components/ui/select';
 import { apiRequest, fetchAuthMe } from '@/lib/api/client';
 import { getExplorerTxUrl } from '@/lib/bitcoin/networks';
 import { formatBtcFromSats, formatDateTime, formatSats, shortHash } from '@/lib/utils';
@@ -109,13 +115,21 @@ export default function PlatformFeesPage() {
           </div>
           <div className="flex items-center gap-2">
             <div className="w-44">
-              <Select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-                <option value="">All Statuses</option>
-                <option value="confirmed">Confirmed</option>
-                <option value="broadcast">Broadcast</option>
-                <option value="confirming">Confirming</option>
-                <option value="pending_signature">Pending Signature</option>
-                <option value="cancelled">Cancelled</option>
+              <Select
+                value={statusFilter || 'all'}
+                onValueChange={(v) => setStatusFilter(v === 'all' ? '' : v)}
+              >
+                <SelectTrigger className="w-full rounded-lg border-[var(--border)] bg-[var(--bg)]">
+                  <SelectValue placeholder="All Statuses" />
+                </SelectTrigger>
+                <SelectContent position="popper">
+                  <SelectItem value="all">All Statuses</SelectItem>
+                  <SelectItem value="confirmed">Confirmed</SelectItem>
+                  <SelectItem value="broadcast">Broadcast</SelectItem>
+                  <SelectItem value="confirming">Confirming</SelectItem>
+                  <SelectItem value="pending_signature">Pending Signature</SelectItem>
+                  <SelectItem value="cancelled">Cancelled</SelectItem>
+                </SelectContent>
               </Select>
             </div>
             <Button type="button" variant="secondary" size="sm" onClick={() => refetch()}>

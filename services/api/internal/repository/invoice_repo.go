@@ -194,7 +194,7 @@ func (r *Repository) CreateInvoiceAtomic(ctx context.Context, in CreateInvoiceIn
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Lock wallet_account row to guarantee strictly unique derivation index per invoice (zero address reuse).
+	// Lock the active gateway wallet_account row to guarantee strictly unique derivation index per invoice (zero address reuse).
 	var walletID, accountID uuid.UUID
 	var accountXpub string
 	var nextExtIdx, gapLimit int
@@ -202,8 +202,13 @@ func (r *Repository) CreateInvoiceAtomic(ctx context.Context, in CreateInvoiceIn
 		SELECT wa.wallet_id, wa.id, wa.account_xpub, wa.next_external_index, wa.gap_limit
 		FROM wallet_accounts wa
 		JOIN wallets w ON w.id = wa.wallet_id
-		WHERE w.merchant_id = $1 AND wa.network = $2 AND wa.purpose = $3 AND wa.account_index = 0
-		FOR UPDATE
+		WHERE w.merchant_id = $1
+		  AND w.is_active = TRUE
+		  AND w.archived_at IS NULL
+		  AND wa.network = $2
+		  AND wa.purpose = $3
+		  AND wa.account_index = 0
+		FOR UPDATE OF wa
 	`, in.MerchantID, in.Network, in.ScriptType).Scan(&walletID, &accountID, &accountXpub, &nextExtIdx, &gapLimit)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -441,7 +446,7 @@ func (r *Repository) GetPublicCheckoutView(ctx context.Context, publicID, public
 	return PublicCheckoutView{Invoice: inv, Branding: branding}, nil
 }
 
-func (r *Repository) ListInvoices(ctx context.Context, merchantID uuid.UUID, network, statusFilter string, limit int) ([]InvoiceRecord, error) {
+func (r *Repository) listInvoicesQuery(ctx context.Context, merchantID uuid.UUID, walletID *uuid.UUID, network, statusFilter string, limit int) ([]InvoiceRecord, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
@@ -456,10 +461,11 @@ func (r *Repository) ListInvoices(ctx context.Context, merchantID uuid.UUID, net
 		JOIN wallet_addresses wa ON wa.id = i.wallet_address_id
 		LEFT JOIN exchange_rate_snapshots er ON er.id = i.exchange_rate_snapshot_id
 		WHERE i.merchant_id = $1 AND i.network = $2
-		  AND ($3 = '' OR i.status = $3)
+		  AND ($3::uuid IS NULL OR i.wallet_id = $3)
+		  AND ($4 = '' OR i.status = $4)
 		ORDER BY i.created_at DESC
-		LIMIT $4
-	`, merchantID, network, strings.TrimSpace(statusFilter), limit)
+		LIMIT $5
+	`, merchantID, network, walletID, strings.TrimSpace(statusFilter), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -486,10 +492,18 @@ func (r *Repository) ListInvoices(ctx context.Context, merchantID uuid.UUID, net
 	return out, rows.Err()
 }
 
+func (r *Repository) ListInvoices(ctx context.Context, merchantID uuid.UUID, network, statusFilter string, limit int) ([]InvoiceRecord, error) {
+	return r.listInvoicesQuery(ctx, merchantID, nil, network, statusFilter, limit)
+}
+
+func (r *Repository) ListWalletInvoices(ctx context.Context, merchantID, walletID uuid.UUID, network, statusFilter string, limit int) ([]InvoiceRecord, error) {
+	return r.listInvoicesQuery(ctx, merchantID, &walletID, network, statusFilter, limit)
+}
+
 type InvoiceStatusCounts struct {
-	ActiveInvoices   int `json:"active_invoices"`
+	ActiveInvoices    int `json:"active_invoices"`
 	CompletedInvoices int `json:"completed_invoices"`
-	ExpiredFailed    int `json:"expired_failed_invoices"`
+	ExpiredFailed     int `json:"expired_failed_invoices"`
 }
 
 func (r *Repository) GetInvoiceCounts(ctx context.Context, merchantID uuid.UUID, network string) (InvoiceStatusCounts, error) {
@@ -502,6 +516,19 @@ func (r *Repository) GetInvoiceCounts(ctx context.Context, merchantID uuid.UUID,
 		FROM invoices
 		WHERE merchant_id = $1 AND network = $2
 	`, merchantID, network).Scan(&c.ActiveInvoices, &c.CompletedInvoices, &c.ExpiredFailed)
+	return c, err
+}
+
+func (r *Repository) GetWalletInvoiceCounts(ctx context.Context, merchantID, walletID uuid.UUID, network string) (InvoiceStatusCounts, error) {
+	var c InvoiceStatusCounts
+	err := r.pool.QueryRow(ctx, `
+		SELECT
+			COALESCE(COUNT(*) FILTER (WHERE status IN ('pending', 'detected', 'confirming')), 0),
+			COALESCE(COUNT(*) FILTER (WHERE status IN ('confirmed', 'overpaid')), 0),
+			COALESCE(COUNT(*) FILTER (WHERE status IN ('expired', 'failed', 'underpaid', 'late_payment')), 0)
+		FROM invoices
+		WHERE merchant_id = $1 AND wallet_id = $2 AND network = $3
+	`, merchantID, walletID, network).Scan(&c.ActiveInvoices, &c.CompletedInvoices, &c.ExpiredFailed)
 	return c, err
 }
 

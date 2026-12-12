@@ -1,3 +1,4 @@
+import { saveLastLogin } from '@/lib/auth/lastLogin';
 import { AuthMeSchema, type AuthMeResponse } from './schemas';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? '';
@@ -76,5 +77,8 @@ export async function fetchAuthMe(): Promise<AuthMeResponse> {
   const raw = await apiRequest<unknown>('/api/v1/auth/me');
   const parsed = AuthMeSchema.parse(raw);
   setCSRFToken(parsed.csrf_token);
+  if (!parsed.user.email.endsWith('@wallet.local')) {
+    saveLastLogin({ email: parsed.user.email, fullName: parsed.user.full_name });
+  }
   return parsed;
 }

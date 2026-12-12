@@ -16,7 +16,7 @@ import (
 	"btc-gateway/api/internal/security"
 )
 
-const SignatureHeader = "X-BTCGateway-Signature"
+const SignatureHeader = "X-Zacrypt-Signature"
 
 // BuildSignatureHeader creates `t=<unix>,v1=<hmac_sha256(secret, "<unix>.<payload>")>`.
 func BuildSignatureHeader(secret string, timestamp int64, payload []byte) string {
@@ -131,9 +131,9 @@ func (w *Worker) deliverOne(ctx context.Context, item repository.PendingWebhookD
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "BTC-Gateway-Webhook/1.0")
-	req.Header.Set("X-BTCGateway-Event", item.EventType)
-	req.Header.Set("X-BTCGateway-Delivery", item.DeliveryID.String())
+	req.Header.Set("User-Agent", "Zacrypt-Webhook/1.0")
+	req.Header.Set("X-Zacrypt-Event", item.EventType)
+	req.Header.Set("X-Zacrypt-Delivery", item.DeliveryID.String())
 	req.Header.Set(SignatureHeader, sigHeader)
 
 	resp, err := w.httpClient.Do(req)

@@ -27,7 +27,7 @@ const SECTIONS: DocSection[] = [
     id: 'introduction',
     title: 'Introduction',
     summary: 'Non-custodial pure-BTC payment gateway REST API & white-label checkout.',
-    body: 'BTC Gateway exposes REST endpoints under /v1/* for creating pure-BTC invoices, querying transactions, checking reconciled balances, and managing signed webhooks. Every invoice derives a fresh unique deposit address from your watch-only BIP84/BIP86 xpub—never reusing addresses and never holding private keys on the backend.'
+    body: 'Zacrypt exposes REST endpoints under /v1/* for creating pure-BTC invoices, querying transactions, checking reconciled balances, and managing signed webhooks. Every invoice derives a fresh unique deposit address from your watch-only BIP84/BIP86 xpub—never reusing addresses and never holding private keys on the backend.'
   },
   {
     id: 'authentication',
@@ -105,8 +105,8 @@ Idempotency-Key: order-10001-create
   {
     id: 'webhooks',
     title: 'Webhooks',
-    summary: 'Verify HMAC-SHA256 signatures (`X-BTCGateway-Signature`) with replay protection.',
-    body: 'Every webhook includes X-BTCGateway-Signature: t=<unix_timestamp>,v1=<hex_hmac_sha256>. Compute HMAC-SHA256(webhook_secret, "<timestamp>.<raw_body>") and reject timestamps older than 5 minutes.',
+    summary: 'Verify HMAC-SHA256 signatures (`X-Zacrypt-Signature`) with replay protection.',
+    body: 'Every webhook includes X-Zacrypt-Signature: t=<unix_timestamp>,v1=<hex_hmac_sha256>. Compute HMAC-SHA256(webhook_secret, "<timestamp>.<raw_body>") and reject timestamps older than 5 minutes.',
     codeLabel: 'Node.js Verification',
     code: `import crypto from 'node:crypto';
 

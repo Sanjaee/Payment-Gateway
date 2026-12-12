@@ -301,4 +301,13 @@ func TestSafeBIP32BoundsAndWithdrawalHardening(t *testing.T) {
 	if PendingWithdrawalTTL.Minutes() != 15 {
 		t.Fatalf("expected PendingWithdrawalTTL=15m, got %v", PendingWithdrawalTTL)
 	}
+	if got := MinWithdrawalSats(200, DustThresholdSats, true); got != 27_300 {
+		t.Fatalf("expected MinWithdrawalSats(200, 546, true)=27300, got %d", got)
+	}
+	if got := ComputePlatformFeeSats(27_300, 200, DustThresholdSats, true); got != 546 {
+		t.Fatalf("expected ComputePlatformFeeSats(27300, 200, 546, true)=546, got %d", got)
+	}
+	if got := MinWithdrawalSats(0, DustThresholdSats, false); got != DustThresholdSats {
+		t.Fatalf("expected MinWithdrawalSats disabled=%d, got %d", DustThresholdSats, got)
+	}
 }

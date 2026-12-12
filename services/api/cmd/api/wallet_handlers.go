@@ -8,7 +8,52 @@ import (
 	"btc-gateway/api/internal/address"
 	"btc-gateway/api/internal/auth"
 	"btc-gateway/api/internal/repository"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
+
+func validateWalletAccountsInput(accounts []repository.WalletAccountInput, masterFingerprint, network string) (string, string, error) {
+	fp := strings.ToLower(strings.TrimSpace(masterFingerprint))
+	if !masterFingerprintRegex.MatchString(fp) {
+		return "", "invalid_fingerprint", errors.New("Master fingerprint must be 8 hexadecimal characters")
+	}
+	if len(accounts) == 0 {
+		return "", "missing_accounts", errors.New("At least one BIP84 or BIP86 public account is required")
+	}
+
+	seenPurpose := make(map[string]bool)
+	for i := range accounts {
+		acct := &accounts[i]
+		acct.Purpose = strings.ToLower(strings.TrimSpace(acct.Purpose))
+		acct.AccountXpub = strings.TrimSpace(acct.AccountXpub)
+		acct.ExternalDescriptor = strings.TrimSpace(acct.ExternalDescriptor)
+		acct.InternalDescriptor = strings.TrimSpace(acct.InternalDescriptor)
+
+		if acct.Purpose != "bip84" && acct.Purpose != "bip86" {
+			return "", "invalid_purpose", errors.New("Account purpose must be bip84 or bip86")
+		}
+		if seenPurpose[acct.Purpose] {
+			return "", "duplicate_purpose", errors.New("Duplicate account purpose: " + acct.Purpose)
+		}
+		seenPurpose[acct.Purpose] = true
+
+		if err := address.ValidateAccountDescriptor(acct.Purpose, acct.ExternalDescriptor, acct.AccountXpub, network, "external"); err != nil {
+			return "", "custody_or_descriptor_error", err
+		}
+		if err := address.ValidateAccountDescriptor(acct.Purpose, acct.InternalDescriptor, acct.AccountXpub, network, "internal"); err != nil {
+			return "", "custody_or_descriptor_error", err
+		}
+		fpPrefix := "[" + fp + "/"
+		if !strings.Contains(strings.ToLower(acct.ExternalDescriptor), fpPrefix) || !strings.Contains(strings.ToLower(acct.InternalDescriptor), fpPrefix) {
+			return "", "fingerprint_mismatch", errors.New("Descriptor fingerprint does not match master_fingerprint")
+		}
+	}
+	if !seenPurpose["bip84"] {
+		return "", "missing_bip84_account", errors.New("A watch-only BIP84 account is required")
+	}
+	return fp, "", nil
+}
 
 func (s *Server) handleRegisterWallet(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.SessionUserFromContext(r.Context())
@@ -24,31 +69,10 @@ func (s *Server) handleRegisterWallet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	if len(req.Accounts) == 0 {
-		writeError(w, http.StatusBadRequest, "missing_accounts", "At least one BIP84 or BIP86 public account is required")
+	fp, code, vErr := validateWalletAccountsInput(req.Accounts, req.MasterFingerprint, s.cfg.Network)
+	if vErr != nil {
+		writeError(w, http.StatusBadRequest, code, vErr.Error())
 		return
-	}
-
-	seenPurpose := make(map[string]bool)
-	for _, acct := range req.Accounts {
-		if acct.Purpose != "bip84" && acct.Purpose != "bip86" {
-			writeError(w, http.StatusBadRequest, "invalid_purpose", "Account purpose must be bip84 or bip86")
-			return
-		}
-		if seenPurpose[acct.Purpose] {
-			writeError(w, http.StatusBadRequest, "duplicate_purpose", "Duplicate account purpose: "+acct.Purpose)
-			return
-		}
-		seenPurpose[acct.Purpose] = true
-
-		if err := address.ValidateAccountDescriptor(acct.Purpose, acct.ExternalDescriptor, acct.AccountXpub, s.cfg.Network, "external"); err != nil {
-			writeError(w, http.StatusBadRequest, "custody_or_descriptor_error", err.Error())
-			return
-		}
-		if err := address.ValidateAccountDescriptor(acct.Purpose, acct.InternalDescriptor, acct.AccountXpub, s.cfg.Network, "internal"); err != nil {
-			writeError(w, http.StatusBadRequest, "custody_or_descriptor_error", err.Error())
-			return
-		}
 	}
 
 	summary, err := s.repo.RegisterWallet(r.Context(), repository.RegisterWalletInput{
@@ -56,7 +80,7 @@ func (s *Server) handleRegisterWallet(w http.ResponseWriter, r *http.Request) {
 		MerchantID:         u.MerchantID,
 		Network:            s.cfg.Network,
 		Label:              req.Label,
-		MasterFingerprint:  req.MasterFingerprint,
+		MasterFingerprint:  fp,
 		MnemonicWordCount:  req.MnemonicWordCount,
 		HasBip39Passphrase: req.HasBip39Passphrase,
 		Accounts:           req.Accounts,
@@ -73,6 +97,175 @@ func (s *Server) handleRegisterWallet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]any{"wallet": summary})
+}
+
+func (s *Server) handleListWallets(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.SessionUserFromContext(r.Context())
+
+	var wallets []repository.WalletSummary
+	if u.CanManageMultiWallet() {
+		list, err := s.repo.ListWalletsByUserAndNetwork(r.Context(), u.UserID, s.cfg.Network)
+		if err != nil {
+			s.writeInternalError(w, r, "list_wallets_error", err)
+			return
+		}
+		wallets = list
+	} else if active, err := s.repo.GetWalletByUserAndNetwork(r.Context(), u.UserID, s.cfg.Network); err == nil {
+		wallets = []repository.WalletSummary{active}
+	}
+	if wallets == nil {
+		wallets = []repository.WalletSummary{}
+	}
+
+	var activeWalletID any = nil
+	for _, wItem := range wallets {
+		if wItem.IsActive {
+			activeWalletID = wItem.ID
+			break
+		}
+	}
+	authMethod := u.AuthMethod
+	if authMethod == "" {
+		authMethod = "google"
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"wallets":                 wallets,
+		"active_wallet_id":        activeWalletID,
+		"auth_method":             authMethod,
+		"can_manage_multi_wallet": u.CanManageMultiWallet(),
+	})
+}
+
+func (s *Server) handleAddWallet(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.SessionUserFromContext(r.Context())
+	if !u.CanManageMultiWallet() {
+		writeError(w, http.StatusForbidden, "google_auth_required", "Multi-wallet management requires signing in with Google.")
+		return
+	}
+
+	var req struct {
+		Label              string                          `json:"label"`
+		MasterFingerprint  string                          `json:"master_fingerprint"`
+		MnemonicWordCount  int                             `json:"mnemonic_word_count"`
+		HasBip39Passphrase bool                            `json:"has_bip39_passphrase"`
+		Activate           bool                            `json:"activate"`
+		Accounts           []repository.WalletAccountInput `json:"accounts"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	fp, code, vErr := validateWalletAccountsInput(req.Accounts, req.MasterFingerprint, s.cfg.Network)
+	if vErr != nil {
+		writeError(w, http.StatusBadRequest, code, vErr.Error())
+		return
+	}
+
+	added, err := s.repo.AddWalletForUser(r.Context(), repository.RegisterWalletInput{
+		UserID:             u.UserID,
+		MerchantID:         u.MerchantID,
+		Network:            s.cfg.Network,
+		Label:              req.Label,
+		MasterFingerprint:  fp,
+		MnemonicWordCount:  req.MnemonicWordCount,
+		HasBip39Passphrase: req.HasBip39Passphrase,
+		Activate:           req.Activate,
+		Accounts:           req.Accounts,
+		IPAddress:          s.clientIPString(r),
+		UserAgent:          r.UserAgent(),
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, repository.ErrWalletAlreadyExists):
+			writeError(w, http.StatusConflict, "wallet_already_exists", err.Error())
+		case errors.Is(err, repository.ErrWalletOwnershipConflict):
+			writeError(w, http.StatusConflict, "wallet_conflict", err.Error())
+		case errors.Is(err, repository.ErrMaxWalletsReached):
+			writeError(w, http.StatusBadRequest, "max_wallets_reached", err.Error())
+		default:
+			writeError(w, http.StatusBadRequest, "wallet_add_failed", err.Error())
+		}
+		return
+	}
+
+	wallets, _ := s.repo.ListWalletsByUserAndNetwork(r.Context(), u.UserID, s.cfg.Network)
+	if wallets == nil {
+		wallets = []repository.WalletSummary{added}
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"wallet":  added,
+		"wallets": wallets,
+	})
+}
+
+func (s *Server) handleActivateWallet(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.SessionUserFromContext(r.Context())
+	if !u.CanManageMultiWallet() {
+		writeError(w, http.StatusForbidden, "google_auth_required", "Multi-wallet switching requires signing in with Google.")
+		return
+	}
+
+	walletID, err := uuid.Parse(strings.TrimSpace(chi.URLParam(r, "id")))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_wallet_id", "Invalid wallet ID")
+		return
+	}
+
+	active, err := s.repo.ActivateWalletForUser(r.Context(), u.UserID, u.MerchantID, walletID, s.cfg.Network, s.clientIPString(r), r.UserAgent())
+	if err != nil {
+		if errors.Is(err, repository.ErrWalletNotFound) {
+			writeError(w, http.StatusNotFound, "wallet_not_found", "Wallet not found")
+			return
+		}
+		s.writeInternalError(w, r, "wallet_activate_failed", err)
+		return
+	}
+
+	wallets, _ := s.repo.ListWalletsByUserAndNetwork(r.Context(), u.UserID, s.cfg.Network)
+	if wallets == nil {
+		wallets = []repository.WalletSummary{active}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"wallet":  active,
+		"wallets": wallets,
+	})
+}
+
+func (s *Server) handleDeleteWallet(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.SessionUserFromContext(r.Context())
+	if !u.CanManageMultiWallet() {
+		writeError(w, http.StatusForbidden, "google_auth_required", "Multi-wallet deletion requires signing in with Google.")
+		return
+	}
+
+	walletID, err := uuid.Parse(strings.TrimSpace(chi.URLParam(r, "id")))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_wallet_id", "Invalid wallet ID")
+		return
+	}
+
+	active, err := s.repo.DeleteWalletForUser(r.Context(), u.UserID, u.MerchantID, walletID, s.cfg.Network, s.clientIPString(r), r.UserAgent())
+	if err != nil {
+		switch {
+		case errors.Is(err, repository.ErrWalletNotFound):
+			writeError(w, http.StatusNotFound, "wallet_not_found", "Wallet not found")
+		case errors.Is(err, repository.ErrCannotDeleteLastWallet):
+			writeError(w, http.StatusConflict, "cannot_delete_last_wallet", "Cannot delete the last remaining wallet in your account.")
+		default:
+			s.writeInternalError(w, r, "wallet_delete_failed", err)
+		}
+		return
+	}
+
+	wallets, _ := s.repo.ListWalletsByUserAndNetwork(r.Context(), u.UserID, s.cfg.Network)
+	if wallets == nil {
+		wallets = []repository.WalletSummary{active}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active_wallet": active,
+		"wallets":       wallets,
+	})
 }
 
 func (s *Server) handleGetMyWallet(w http.ResponseWriter, r *http.Request) {

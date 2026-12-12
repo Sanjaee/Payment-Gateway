@@ -1,9 +1,10 @@
 'use client';
 
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Monitor, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
+import { KeyRound, Monitor, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
 import { DashboardShell } from '@/components/layout/DashboardShell';
+import { ImportLocalVaultModal } from '@/components/wallet/ImportLocalVaultModal';
 import {
   Alert,
   Badge,
@@ -14,7 +15,8 @@ import {
   CardHeader,
   CardTitle
 } from '@/components/ui/primitives';
-import { apiRequest } from '@/lib/api/client';
+import { apiRequest, fetchAuthMe } from '@/lib/api/client';
+import { listVaultMetadata, type VaultPublicMetadata } from '@/lib/bitcoin/vault';
 import { formatDateTime } from '@/lib/utils';
 
 interface SessionItem {
@@ -39,6 +41,20 @@ interface AuditItem {
 
 export default function SecurityPage() {
   const queryClient = useQueryClient();
+  const [importOpen, setImportOpen] = useState(false);
+  const [localVaults, setLocalVaults] = useState<VaultPublicMetadata[]>([]);
+
+  const { data: me } = useQuery({ queryKey: ['auth-me'], queryFn: fetchAuthMe });
+
+  const refreshLocalVaults = useCallback(() => {
+    listVaultMetadata()
+      .then(setLocalVaults)
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    refreshLocalVaults();
+  }, [refreshLocalVaults]);
 
   const { data: sessData } = useQuery({
     queryKey: ['auth-sessions'],
@@ -69,9 +85,59 @@ export default function SecurityPage() {
           <ul className="list-disc pl-4 space-y-1 mt-1">
             <li><strong>XSS & Malicious Scripts:</strong> Strict Content Security Policy (CSP) is enforced by Nginx, and your mnemonic never enters cookies or server logs.</li>
             <li><strong>Clipboard Exposure:</strong> Malware can monitor clipboard contents; clear your clipboard immediately after copying recovery phrases or addresses.</li>
-            <li><strong>Browser Extensions & Compromised Devices:</strong> Run BTC Gateway in a clean browser profile free of untrusted extensions; for high-value Mainnet balances, verify destination addresses independently.</li>
+            <li><strong>Browser Extensions & Compromised Devices:</strong> Run Zacrypt in a clean browser profile free of untrusted extensions; for high-value Mainnet balances, verify destination addresses independently.</li>
           </ul>
         </Alert>
+
+        <Card>
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <KeyRound className="h-4 w-4 text-[#F7931A]" /> Local Signing Vaults (This Browser)
+                </CardTitle>
+                <CardDescription>
+                  Encrypted PBKDF2-SHA256 + AES-256-GCM wallet seeds stored locally in IndexedDB for signing withdrawals.
+                </CardDescription>
+              </div>
+              <Button type="button" size="sm" onClick={() => setImportOpen(true)}>
+                <KeyRound className="h-3.5 w-3.5" /> Import Existing Wallet &amp; Set Password
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-2.5 text-xs">
+            {localVaults.length === 0 ? (
+              <Alert tone="warning">
+                No encrypted signing vault found in this browser yet. Import your 12/24-word recovery phrase and set a local password to authorize withdrawals from this device.
+              </Alert>
+            ) : (
+              localVaults.map((v) => {
+                const matchesActive =
+                  me?.wallet?.master_fingerprint &&
+                  v.fingerprint.toLowerCase() === me.wallet.master_fingerprint.toLowerCase();
+                return (
+                  <div
+                    key={v.walletId}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-4 py-3"
+                  >
+                    <div>
+                      <div className="font-medium flex items-center gap-2">
+                        <span>{v.label}</span>
+                        {matchesActive && <Badge tone="success">Matches Active Wallet</Badge>}
+                      </div>
+                      <div className="text-[var(--fg-muted)] mt-0.5">
+                        Fingerprint: <span className="font-mono text-[var(--fg)]">{v.fingerprint}</span> •{' '}
+                        <span className="tabular-nums">{v.wordCount} words</span>
+                        {v.hasPassphrase ? ' + passphrase' : ''}
+                      </div>
+                    </div>
+                    <Badge tone="neutral">AES-256-GCM</Badge>
+                  </div>
+                );
+              })
+            )}
+          </CardContent>
+        </Card>
 
         <Card>
           <CardHeader>
@@ -144,6 +210,14 @@ export default function SecurityPage() {
           </CardContent>
         </Card>
       </div>
+
+      <ImportLocalVaultModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        network={me?.network ?? 'signet'}
+        expectedFingerprint={me?.wallet?.master_fingerprint}
+        onImported={refreshLocalVaults}
+      />
     </DashboardShell>
   );
 }

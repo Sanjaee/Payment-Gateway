@@ -1,4 +1,4 @@
-# API Reference — BTC Gateway
+# API Reference — Zacrypt
 
 ## Merchant Gateway REST API (`/v1/*`)
 Authenticated via `X-API-Key` + `X-API-Secret` (or `Authorization: Bearer <pk>:<sk>`), validated against `api_ip_allowlists` (fail-closed for `live` when configured), Redis rate limiting, and granular `api_permissions`.

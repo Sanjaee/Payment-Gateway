@@ -100,7 +100,14 @@ export default function TransactionsPage() {
                             {tx.confirmations} conf {tx.block_height ? `@ #${tx.block_height}` : '(mempool)'}
                           </td>
                           <td className="py-2.5 pr-3">
-                            <StatusBadge status={tx.status} />
+                            <StatusBadge
+                              status={tx.status}
+                              label={
+                                tx.status === 'mempool' || tx.status === 'confirming'
+                                  ? `${tx.status} · ${Math.min(100, Math.round((tx.confirmations / 6) * 100))}%`
+                                  : undefined
+                              }
+                            />
                           </td>
                           <td className="py-2.5 text-[var(--fg-muted)]">{formatDateTime(tx.timestamp)}</td>
                         </tr>

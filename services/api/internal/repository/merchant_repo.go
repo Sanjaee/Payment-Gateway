@@ -238,20 +238,24 @@ func (r *Repository) RevokeAPIKey(ctx context.Context, userID, merchantID, id uu
 
 func (r *Repository) AuthenticateAPIKey(ctx context.Context, network, publicKey, secretKey string) (AuthenticatedAPIKey, error) {
 	var authKey AuthenticatedAPIKey
-	var secretHash, status string
+	var secretHash, status, userStatus string
 	var expiresAt *time.Time
 
 	err := r.pool.QueryRow(ctx, `
-		SELECT ak.id, ak.key_id, ak.merchant_id, m.user_id, ak.environment, ak.secret_hash, ak.status, ak.expires_at
+		SELECT ak.id, ak.key_id, ak.merchant_id, m.user_id, ak.environment, ak.secret_hash, ak.status, ak.expires_at, usr.status
 		FROM api_keys ak
 		JOIN merchants m ON m.id = ak.merchant_id
+		JOIN users usr ON usr.id = m.user_id
 		WHERE ak.public_key = $1 AND m.network = $2
 	`, strings.TrimSpace(publicKey), network).Scan(
 		&authKey.ID, &authKey.KeyID, &authKey.MerchantID, &authKey.UserID,
-		&authKey.Environment, &secretHash, &status, &expiresAt,
+		&authKey.Environment, &secretHash, &status, &expiresAt, &userStatus,
 	)
 	if err != nil {
 		return AuthenticatedAPIKey{}, err
+	}
+	if userStatus != "active" {
+		return AuthenticatedAPIKey{}, fmt.Errorf("account suspended")
 	}
 	if status != "active" {
 		return AuthenticatedAPIKey{}, fmt.Errorf("api key is %s", status)

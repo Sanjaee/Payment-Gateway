@@ -1,4 +1,4 @@
-# Security Engineering Policy — BTC Gateway
+# Security Engineering Policy — Zacrypt
 
 You are a Senior Application Security Engineer.
 Security is a mandatory requirement throughout the entire software development lifecycle.
@@ -21,7 +21,7 @@ Security is a mandatory requirement throughout the entire software development l
 | **Transaction signing** | Client validates destination address, exact integer satoshi amount, change derivation ownership (`derivePrivateLeafFromSeed`), input `witnessUtxo.script` ownership, `SIGHASH_ALL`, and independent client fee ceiling before signing. Backend verifies inputs (`TxIn` + witnesses) and exact outputs before broadcast. |
 | **Withdrawals** | Enforces max 3 concurrent `pending_signature` withdrawals per wallet, 15-minute PSBT TTL expiration, server UTXO reservation locking, optional `MAX_SINGLE_WITHDRAWAL_SATS` cap, and `MaxFeeRateSatVB = 1000`. |
 | **API keys** | CSPRNG secret (`sk_*`), SHA-256 hash at rest, constant-time compare, scoped least-privilege permissions, expiry/rotation support, and fail-closed Live IP CIDR allowlist. |
-| **Webhooks** | AES-256-GCM encrypted secrets at rest, `X-BTCGateway-Signature` HMAC-SHA256 + timestamp skew protection, SSRF DNS/IP guard (`SafeDialContext`), redirects disabled, remote response bodies discarded. |
+| **Webhooks** | AES-256-GCM encrypted secrets at rest, `X-Zacrypt-Signature` HMAC-SHA256 + timestamp skew protection, SSRF DNS/IP guard (`SafeDialContext`), redirects disabled, remote response bodies discarded. |
 | **Database** | Parameterized `pgx` SQL (`$1..$N`), PostgreSQL triggers preventing `UPDATE`/`DELETE` on `audit_logs` and `ledger_entries`, SSL/TLS enforced on Mainnet (`sslmode=disable` rejected). |
 | **Blockchain listener** | Sequential block indexing with advisory lock, multi-confirmation tracking, reorg rollback (`RollbackToAncestorAtomic` + immutable `reorg_reversal` ledger entries), and mempool conflict reconciliation. |
 | **Monitoring & logs** | Structured JSON logging with automated `RedactSecrets` masking of `sk_*`, `whsec_*`, `xprv`, `tprv`, and Bearer tokens; immutable audit trail. |

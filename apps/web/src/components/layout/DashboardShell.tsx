@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -23,6 +23,7 @@ import {
   ShieldCheck,
   Sun,
   Unlock,
+  Users,
   Wallet,
   Webhook,
   X
@@ -47,7 +48,10 @@ const NAV_ITEMS = [
   { href: '/settings', label: 'Settings', icon: Settings }
 ];
 
-const ADMIN_NAV_ITEMS = [{ href: '/platform-fees', label: 'Platform Fees', icon: Coins }];
+const ADMIN_NAV_ITEMS = [
+  { href: '/users', label: 'All Users', icon: Users },
+  { href: '/platform-fees', label: 'Platform Fees', icon: Coins }
+];
 
 const notifiedIncomingTxids = new Set<string>();
 
@@ -56,6 +60,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const loggingOutRef = useRef(false);
 
   const { theme, toggleTheme } = useThemeStore();
   const { isUnlocked, lockVault, wsConnected, setWsConnected } = useVaultStore();
@@ -67,6 +72,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   });
 
   useEffect(() => {
+    if (loggingOutRef.current) return;
     if (!isLoading && isError) {
       router.replace('/login');
     } else if (!isLoading && me && !me.has_wallet) {
@@ -114,22 +120,25 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
       }
     });
     return disconnect;
-  }, [me?.has_wallet, queryClient, router, setWsConnected]);
+  }, [me?.has_wallet, me?.wallet?.id, queryClient, router, setWsConnected]);
 
   const handleLogout = async () => {
+    loggingOutRef.current = true;
     lockVault();
     try {
       await apiRequest('/api/v1/auth/logout', { method: 'POST' });
     } catch {
       // ignore
     }
-    router.replace('/login');
+    queryClient.setQueryData(['auth-me'], null);
+    queryClient.removeQueries({ queryKey: ['auth-me'] });
+    router.replace('/');
   };
 
   if (isLoading || !me || !me.has_wallet) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[var(--bg)] text-sm text-[var(--fg-muted)]">
-        Loading BTC Gateway workspace...
+        Loading Zacrypt workspace...
       </div>
     );
   }
@@ -141,7 +150,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
           ₿
         </div>
         <div>
-          <div className="text-sm font-semibold tracking-tight text-[var(--fg)]">BTC Gateway</div>
+          <div className="text-sm font-semibold tracking-tight text-[var(--fg)]">Zacrypt</div>
           <div className="text-[11px] text-[var(--fg-muted)]">Non-Custodial Infra</div>
         </div>
       </div>
@@ -189,7 +198,13 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
         <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--surface-muted)] px-3 py-2">
           <div className="min-w-0">
             <div className="truncate text-xs font-medium text-[var(--fg)]">{me.user.full_name}</div>
-            <div className="truncate text-[11px] text-[var(--fg-muted)]">{me.user.email}</div>
+            <div className="truncate text-[11px] text-[var(--fg-muted)]">
+              {me.user.email.endsWith('@wallet.local')
+                ? me.wallet?.master_fingerprint
+                  ? `Wallet • ${me.wallet.master_fingerprint}`
+                  : 'Non-Custodial Wallet'
+                : me.user.email}
+            </div>
           </div>
           <button
             type="button"

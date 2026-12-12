@@ -28,7 +28,7 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 		s.writeInternalError(w, r, "balance_error", err)
 		return
 	}
-	invCounts, err := s.repo.GetInvoiceCounts(r.Context(), u.MerchantID, s.cfg.Network)
+	invCounts, err := s.repo.GetWalletInvoiceCounts(r.Context(), u.MerchantID, wallet.ID, s.cfg.Network)
 	if err != nil {
 		s.writeInternalError(w, r, "invoice_counts_error", err)
 		return
@@ -37,19 +37,28 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 	if recentTxs == nil {
 		recentTxs = []repository.TransactionListItem{}
 	}
-	recentInvoices, _ := s.repo.ListInvoices(r.Context(), u.MerchantID, s.cfg.Network, "", 8)
+	recentInvoices, _ := s.repo.ListWalletInvoices(r.Context(), u.MerchantID, wallet.ID, s.cfg.Network, "", 8)
 	if recentInvoices == nil {
 		recentInvoices = []repository.InvoiceRecord{}
 	}
 
+	wallets := []repository.WalletSummary{wallet}
+	if u.CanManageMultiWallet() {
+		if list, err := s.repo.ListWalletsByUserAndNetwork(r.Context(), u.UserID, s.cfg.Network); err == nil && len(list) > 0 {
+			wallets = list
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"has_wallet":      true,
-		"network":         s.cfg.Network,
-		"wallet":          wallet,
-		"balances":        balances,
-		"invoice_counts":  invCounts,
-		"recent_txs":      recentTxs,
-		"recent_invoices": recentInvoices,
+		"has_wallet":              true,
+		"network":                 s.cfg.Network,
+		"wallet":                  wallet,
+		"wallets":                 wallets,
+		"can_manage_multi_wallet": u.CanManageMultiWallet(),
+		"balances":                balances,
+		"invoice_counts":          invCounts,
+		"recent_txs":              recentTxs,
+		"recent_invoices":         recentInvoices,
 	})
 }
 
@@ -74,7 +83,12 @@ func (s *Server) handleListTransactions(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleDashboardListInvoices(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.SessionUserFromContext(r.Context())
 	status := r.URL.Query().Get("status")
-	list, err := s.repo.ListInvoices(r.Context(), u.MerchantID, s.cfg.Network, status, 100)
+	wallet, wErr := s.repo.GetWalletByUserAndNetwork(r.Context(), u.UserID, s.cfg.Network)
+	if wErr != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"invoices": []repository.InvoiceRecord{}})
+		return
+	}
+	list, err := s.repo.ListWalletInvoices(r.Context(), u.MerchantID, wallet.ID, s.cfg.Network, status, 100)
 	if err != nil {
 		s.writeInternalError(w, r, "list_invoices_error", err)
 		return

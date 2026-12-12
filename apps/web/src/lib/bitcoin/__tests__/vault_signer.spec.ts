@@ -2,10 +2,17 @@ import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
 import { base64, hex } from '@scure/base';
 import { OutScript, Transaction } from '@scure/btc-signer';
+import { HDKey } from '@scure/bip32';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { deriveAddressFromPubkey } from '../address';
-import { derivePrivateLeafFromSeed, zeroBytes } from '../derivation';
+import {
+  deriveAccountFromSeed,
+  derivePrivateLeafFromSeed,
+  signWalletAuthChallenge,
+  zeroBytes
+} from '../derivation';
 import { mnemonicToMasterSeed } from '../mnemonic';
-import { REGTEST_SIGNER_NETWORK } from '../networks';
+import { getNetworkConfig, REGTEST_SIGNER_NETWORK } from '../networks';
 import { signAndFinalizePsbt } from '../signer';
 import { createAndStoreVault, deleteVault, listVaultMetadata, unlockVault } from '../vault';
 
@@ -294,6 +301,29 @@ describe('Local Encrypted Vault & BIP84/BIP86 PSBT Signing', () => {
       zeroBytes(leaf84.privateKey);
       zeroBytes(foreignLeaf.privateKey);
       zeroBytes(treasuryLeaf.privateKey);
+    } finally {
+      zeroBytes(seed);
+    }
+  });
+
+  it('signs a wallet auth challenge with BIP84 external/0 that verifies under watch-only xpub', async () => {
+    const seed = await mnemonicToMasterSeed(ABANDON_12);
+    try {
+      const acct = deriveAccountFromSeed(seed, 'signet', 'bip84', 0);
+      const msg = 'btc-gateway-wallet-auth:signet:' + 'aa'.repeat(32);
+      const sigHex = signWalletAuthChallenge(seed, 'signet', msg);
+
+      expect(sigHex).toMatch(/^[0-9a-f]{128}$/);
+
+      const cfg = getNetworkConfig('signet');
+      const watchLeaf = HDKey.fromExtendedKey(acct.accountXpub, cfg.bip32Versions)
+        .deriveChild(0)
+        .deriveChild(0);
+
+      const digest = sha256(new TextEncoder().encode(msg));
+      const badDigest = sha256(new TextEncoder().encode(msg + '!'));
+      expect(watchLeaf.verify(digest, hex.decode(sigHex))).toBe(true);
+      expect(watchLeaf.verify(badDigest, hex.decode(sigHex))).toBe(false);
     } finally {
       zeroBytes(seed);
     }

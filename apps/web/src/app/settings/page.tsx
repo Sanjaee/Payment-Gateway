@@ -14,6 +14,7 @@ import {
   CardHeader,
   CardTitle
 } from '@/components/ui/primitives';
+import { Checkbox } from '@/components/ui/checkbox';
 import { apiRequest, fetchAuthMe } from '@/lib/api/client';
 
 interface PrefsResp {
@@ -132,34 +133,30 @@ export default function SettingsPage() {
           <CardContent className="space-y-3 text-xs">
             {saved && <Alert tone="success">Preferences saved.</Alert>}
             <label className="flex items-center gap-2.5 cursor-pointer">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={prefs.email_payment_confirmed}
-                onChange={(e) => setPrefs({ ...prefs, email_payment_confirmed: e.target.checked })}
+                onCheckedChange={(v) => setPrefs({ ...prefs, email_payment_confirmed: v === true })}
               />
               <span>Notify when invoice payment is confirmed on-chain</span>
             </label>
             <label className="flex items-center gap-2.5 cursor-pointer">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={prefs.email_underpaid_alert}
-                onChange={(e) => setPrefs({ ...prefs, email_underpaid_alert: e.target.checked })}
+                onCheckedChange={(v) => setPrefs({ ...prefs, email_underpaid_alert: v === true })}
               />
               <span>Notify on underpaid or late invoice payments</span>
             </label>
             <label className="flex items-center gap-2.5 cursor-pointer">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={prefs.email_withdrawal_alert}
-                onChange={(e) => setPrefs({ ...prefs, email_withdrawal_alert: e.target.checked })}
+                onCheckedChange={(v) => setPrefs({ ...prefs, email_withdrawal_alert: v === true })}
               />
               <span>Notify when withdrawals are broadcast and confirmed</span>
             </label>
             <label className="flex items-center gap-2.5 cursor-pointer">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={prefs.realtime_sound}
-                onChange={(e) => setPrefs({ ...prefs, realtime_sound: e.target.checked })}
+                onCheckedChange={(v) => setPrefs({ ...prefs, realtime_sound: v === true })}
               />
               <span>Play subtle chime on realtime incoming payments</span>
             </label>

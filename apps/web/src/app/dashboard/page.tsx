@@ -3,9 +3,21 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDownLeft, ArrowUpRight, ExternalLink, Eye, EyeOff, Hammer, RefreshCw } from 'lucide-react';
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Hammer,
+  RefreshCw,
+  Wallet
+} from 'lucide-react';
 import { DashboardShell } from '@/components/layout/DashboardShell';
+import { AddWalletModal } from '@/components/dashboard/AddWalletModal';
 import { DepositModal } from '@/components/dashboard/DepositModal';
+import { GatewayWalletModal } from '@/components/dashboard/GatewayWalletModal';
+import { SignetNodeStatusCard } from '@/components/dashboard/SignetNodeStatusCard';
 import { WithdrawModal } from '@/components/dashboard/WithdrawModal';
 import {
   Badge,
@@ -19,12 +31,26 @@ import {
 } from '@/components/ui/primitives';
 import { apiRequest } from '@/lib/api/client';
 import type { InvoiceRecord, TransactionListItem, WalletBalances, WalletSummary } from '@/lib/api/schemas';
+import { toast } from '@/lib/stores/toastStore';
+import { useVaultStore } from '@/lib/stores/vaultStore';
 import { formatBtcFromSats, formatDateTime, formatSats, shortHash } from '@/lib/utils';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle
+} from '@/components/ui/alert-dialog';
 
 interface OverviewResp {
   has_wallet: boolean;
   network: 'regtest' | 'signet' | 'mainnet';
   wallet: WalletSummary;
+  wallets?: WalletSummary[];
+  can_manage_multi_wallet?: boolean;
   balances: WalletBalances;
   invoice_counts: {
     active_invoices: number;
@@ -39,10 +65,16 @@ const HIDE_BALANCE_STORAGE_KEY = 'btc_gw_hide_balance';
 
 export default function DashboardPage() {
   const queryClient = useQueryClient();
+  const lockVault = useVaultStore((s) => s.lockVault);
   const [mining, setMining] = useState(false);
   const [hideBalance, setHideBalance] = useState(false);
   const [depositOpen, setDepositOpen] = useState(false);
   const [withdrawOpen, setWithdrawOpen] = useState(false);
+  const [gatewayWalletOpen, setGatewayWalletOpen] = useState(false);
+  const [addWalletOpen, setAddWalletOpen] = useState(false);
+  const [addWalletMode, setAddWalletMode] = useState<'create' | 'import'>('import');
+  const [newlyAddedWallet, setNewlyAddedWallet] = useState<WalletSummary | null>(null);
+  const [switchingNewWallet, setSwitchingNewWallet] = useState(false);
 
   useEffect(() => {
     try {
@@ -82,6 +114,59 @@ export default function DashboardPage() {
     }
   };
 
+  const invalidateWalletScopedQueries = async () => {
+    await queryClient.invalidateQueries({ queryKey: ['auth-me'] });
+    await queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
+    await queryClient.invalidateQueries({ queryKey: ['wallet-me'] });
+    await queryClient.invalidateQueries({ queryKey: ['invoices'] });
+    await queryClient.invalidateQueries({ queryKey: ['transactions'] });
+    await queryClient.invalidateQueries({ queryKey: ['withdrawals'] });
+  };
+
+  const walletsList =
+    data?.wallets && data.wallets.length > 0
+      ? data.wallets
+      : data?.wallet
+        ? [data.wallet]
+        : [];
+  const canManageMultiWallet = Boolean(data?.can_manage_multi_wallet);
+
+  const handleConfirmSwitchNewWallet = async () => {
+    if (!newlyAddedWallet || switchingNewWallet) return;
+    setSwitchingNewWallet(true);
+    try {
+      await apiRequest(`/api/v1/wallets/${encodeURIComponent(newlyAddedWallet.id)}/activate`, {
+        method: 'POST'
+      });
+      lockVault();
+      await invalidateWalletScopedQueries();
+      toast({
+        title: 'Gateway Wallet Switched',
+        description: `${newlyAddedWallet.label} (${newlyAddedWallet.master_fingerprint}) is now your active payment gateway.`
+      });
+      setNewlyAddedWallet(null);
+    } catch (err) {
+      toast({
+        title: 'Switch Failed',
+        description: err instanceof Error ? err.message : 'Unable to switch active wallet.'
+      });
+    } finally {
+      setSwitchingNewWallet(false);
+    }
+  };
+
+  const handleKeepCurrentWallet = () => {
+    const added = newlyAddedWallet;
+    setNewlyAddedWallet(null);
+    if (added) {
+      toast({
+        title: 'Wallet Added to Tabs',
+        description: `${added.label} (${added.master_fingerprint}) is available in your Gateway Wallet tabs.`
+      });
+    }
+    setGatewayWalletOpen(true);
+  };
+
   return (
     <DashboardShell>
       <div className="space-y-6">
@@ -92,7 +177,8 @@ export default function DashboardPage() {
               Ledger-reconciled Bitcoin balances, real-time invoice activity, and settlement metrics.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {data?.network === 'signet' && <SignetNodeStatusCard />}
             {data?.network === 'regtest' && (
               <Button type="button" variant="outline" size="sm" onClick={handleMineBlock} disabled={mining}>
                 <Hammer className="h-3.5 w-3.5" /> {mining ? 'Mining...' : 'Mine 1 Regtest Block'}
@@ -101,9 +187,16 @@ export default function DashboardPage() {
             <Button type="button" variant="secondary" size="sm" onClick={() => refetch()}>
               <RefreshCw className="h-3.5 w-3.5" /> Refresh
             </Button>
-            <Link href="/invoices">
-              <Button type="button" size="sm">Create Invoice</Button>
-            </Link>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              data-testid="open-gateway-wallet-btn"
+              disabled={!data?.wallet}
+              onClick={() => setGatewayWalletOpen(true)}
+            >
+              <Wallet className="h-3.5 w-3.5" /> Gateway Wallet
+            </Button>
           </div>
         </div>
 
@@ -307,7 +400,14 @@ export default function DashboardPage() {
                               {tx.direction === 'incoming' ? '+' : '-'}
                               {formatBtcFromSats(tx.amount_sats)} BTC
                             </div>
-                            <StatusBadge status={tx.status} />
+                            <StatusBadge
+                              status={tx.status}
+                              label={
+                                tx.status === 'mempool' || tx.status === 'confirming'
+                                  ? `${tx.status} · ${Math.min(100, Math.round((tx.confirmations / 6) * 100))}%`
+                                  : undefined
+                              }
+                            />
                           </div>
                         </div>
                       ))}
@@ -322,6 +422,79 @@ export default function DashboardPage() {
 
       <DepositModal open={depositOpen} onClose={() => setDepositOpen(false)} />
       <WithdrawModal open={withdrawOpen} onClose={() => setWithdrawOpen(false)} />
+      {data?.wallet && (
+        <GatewayWalletModal
+          open={gatewayWalletOpen}
+          onClose={() => setGatewayWalletOpen(false)}
+          network={data.network}
+          activeWallet={data.wallet}
+          wallets={walletsList}
+          canManageMultiWallet={canManageMultiWallet}
+          onOpenCreate={() => {
+            setAddWalletMode('create');
+            setAddWalletOpen(true);
+          }}
+          onOpenImport={() => {
+            setAddWalletMode('import');
+            setAddWalletOpen(true);
+          }}
+          onWalletChanged={invalidateWalletScopedQueries}
+        />
+      )}
+      <AddWalletModal
+        open={addWalletOpen}
+        onClose={() => setAddWalletOpen(false)}
+        network={data?.network ?? 'signet'}
+        mode={addWalletMode}
+        onWalletCreated={(wallet) => setNewlyAddedWallet(wallet)}
+      />
+
+      <AlertDialog
+        open={Boolean(newlyAddedWallet)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !switchingNewWallet) {
+            handleKeepCurrentWallet();
+          }
+        }}
+      >
+        <AlertDialogContent className="border-[var(--border)] bg-[var(--surface)] text-[var(--fg)]">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Switch to New Wallet?</AlertDialogTitle>
+            <AlertDialogDescription className="text-[var(--fg-muted)]">
+              {newlyAddedWallet && (
+                <>
+                  <strong className="text-[var(--fg)]">{newlyAddedWallet.label}</strong> (
+                  <span className="font-mono">{newlyAddedWallet.master_fingerprint}</span>) has been
+                  added to your wallet tabs. If you switch to this wallet,{' '}
+                  <strong className="text-[var(--fg)]">
+                    all new invoice payments and incoming payment gateway funds will go directly into this wallet.
+                  </strong>{' '}
+                  If you keep your current wallet, this new wallet will remain saved in the Gateway Wallet tabs.
+                </>
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              disabled={switchingNewWallet}
+              onClick={handleKeepCurrentWallet}
+              className="border-[var(--border)] bg-transparent text-[var(--fg)] hover:bg-[var(--surface-muted)]"
+            >
+              Keep Current Wallet
+            </AlertDialogCancel>
+            <AlertDialogAction
+              disabled={switchingNewWallet}
+              onClick={(e) => {
+                e.preventDefault();
+                void handleConfirmSwitchNewWallet();
+              }}
+              className="bg-[#F7931A] text-slate-950 font-semibold hover:bg-[#e58512]"
+            >
+              {switchingNewWallet ? 'Switching...' : 'Switch to This Wallet'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </DashboardShell>
   );
 }

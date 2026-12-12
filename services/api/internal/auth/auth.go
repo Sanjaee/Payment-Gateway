@@ -32,13 +32,21 @@ type GoogleIdentity struct {
 }
 
 type SessionUser struct {
-	SessionID  uuid.UUID
-	UserID     uuid.UUID
-	MerchantID uuid.UUID
-	Email      string
-	FullName   string
-	AvatarURL  string
-	CSRFToken  string
+	SessionID        uuid.UUID
+	UserID           uuid.UUID
+	MerchantID       uuid.UUID
+	Email            string
+	FullName         string
+	AvatarURL        string
+	CSRFToken        string
+	AuthMethod       string // "google" | "wallet"
+	HasGoogleAccount bool
+}
+
+// CanManageMultiWallet returns true only when the user is signed in via Google OAuth
+// and owns a verified Google account link.
+func (u SessionUser) CanManageMultiWallet() bool {
+	return u.AuthMethod == "google" && u.HasGoogleAccount
 }
 
 type ctxKey int
@@ -76,7 +84,16 @@ func GeneratePKCEState() (OAuthState, string, error) {
 	return OAuthState{State: state, CodeVerifier: verifier}, challenge, nil
 }
 
+type GoogleAuthOptions struct {
+	LoginHint     string
+	SelectAccount bool
+}
+
 func BuildGoogleAuthURL(clientID, redirectURL, state, codeChallenge string) string {
+	return BuildGoogleAuthURLWithOptions(clientID, redirectURL, state, codeChallenge, GoogleAuthOptions{})
+}
+
+func BuildGoogleAuthURLWithOptions(clientID, redirectURL, state, codeChallenge string, opts GoogleAuthOptions) string {
 	v := url.Values{}
 	v.Set("client_id", clientID)
 	v.Set("redirect_uri", redirectURL)
@@ -86,7 +103,11 @@ func BuildGoogleAuthURL(clientID, redirectURL, state, codeChallenge string) stri
 	v.Set("code_challenge", codeChallenge)
 	v.Set("code_challenge_method", "S256")
 	v.Set("access_type", "online")
-	v.Set("prompt", "select_account")
+	if opts.SelectAccount {
+		v.Set("prompt", "select_account")
+	} else if hint := strings.TrimSpace(opts.LoginHint); hint != "" {
+		v.Set("login_hint", hint)
+	}
 	return "https://accounts.google.com/o/oauth2/v2/auth?" + v.Encode()
 }
 

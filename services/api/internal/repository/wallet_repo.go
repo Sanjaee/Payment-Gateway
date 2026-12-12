@@ -31,6 +31,7 @@ type RegisterWalletInput struct {
 	MasterFingerprint  string
 	MnemonicWordCount  int
 	HasBip39Passphrase bool
+	Activate           bool
 	Accounts           []WalletAccountInput
 	IPAddress          string
 	UserAgent          string
@@ -58,6 +59,7 @@ type WalletSummary struct {
 	MasterFingerprint  string                `json:"master_fingerprint"`
 	MnemonicWordCount  int                   `json:"mnemonic_word_count"`
 	HasBip39Passphrase bool                  `json:"has_bip39_passphrase"`
+	IsActive           bool                  `json:"is_active"`
 	CreatedAt          time.Time             `json:"created_at"`
 	Accounts           []WalletAccountRecord `json:"accounts"`
 }
@@ -98,15 +100,32 @@ type WalletBalances struct {
 	UTXOCount           int   `json:"utxo_count"`
 }
 
-var ErrWalletImmutable = errors.New("wallet master fingerprint and account xpub are immutable once registered")
+const MaxWalletsPerAccount = 10
+
+var (
+	ErrWalletImmutable        = errors.New("wallet master fingerprint and account xpub are immutable once registered")
+	ErrCannotDeleteLastWallet = errors.New("cannot delete the last wallet in your account")
+	ErrWalletAlreadyExists    = errors.New("this wallet is already added to your account")
+	ErrMaxWalletsReached      = errors.New("maximum of 10 wallets per account reached")
+	ErrWalletNotFound         = errors.New("wallet not found")
+)
+
+func normalizeWalletLabel(raw string) string {
+	label := strings.TrimSpace(raw)
+	if label == "" {
+		return "Primary Merchant Wallet"
+	}
+	if runes := []rune(label); len(runes) > 80 {
+		return string(runes[:80])
+	}
+	return label
+}
 
 func (r *Repository) RegisterWallet(ctx context.Context, in RegisterWalletInput) (WalletSummary, error) {
 	if in.MnemonicWordCount != 12 && in.MnemonicWordCount != 24 {
 		in.MnemonicWordCount = 12
 	}
-	if strings.TrimSpace(in.Label) == "" {
-		in.Label = "Primary Merchant Wallet"
-	}
+	in.Label = normalizeWalletLabel(in.Label)
 
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -119,7 +138,9 @@ func (r *Repository) RegisterWallet(ctx context.Context, in RegisterWalletInput)
 	err = tx.QueryRow(ctx, `
 		SELECT id, master_fingerprint
 		FROM wallets
-		WHERE user_id = $1 AND network = $2
+		WHERE user_id = $1 AND network = $2 AND archived_at IS NULL
+		ORDER BY is_active DESC, created_at ASC
+		LIMIT 1
 		FOR UPDATE
 	`, in.UserID, in.Network).Scan(&existingWalletID, &existingFP)
 	if err == nil {
@@ -139,25 +160,28 @@ func (r *Repository) RegisterWallet(ctx context.Context, in RegisterWalletInput)
 				return WalletSummary{}, aErr
 			}
 		}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+		if _, err := tx.Exec(ctx, `
+			UPDATE wallets
+			SET label = $2,
+			    mnemonic_word_count = $3,
+			    has_bip39_passphrase = $4,
+			    is_active = TRUE,
+			    updated_at = NOW()
+			WHERE id = $1
+		`, existingWalletID, in.Label, in.MnemonicWordCount, in.HasBip39Passphrase); err != nil {
+			return WalletSummary{}, fmt.Errorf("update wallet: %w", err)
+		}
+	} else if errors.Is(err, pgx.ErrNoRows) {
+		err = tx.QueryRow(ctx, `
+			INSERT INTO wallets (user_id, merchant_id, network, label, master_fingerprint, mnemonic_word_count, has_bip39_passphrase, is_active)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)
+			RETURNING id
+		`, in.UserID, in.MerchantID, in.Network, in.Label, strings.ToLower(in.MasterFingerprint), in.MnemonicWordCount, in.HasBip39Passphrase).Scan(&existingWalletID)
+		if err != nil {
+			return WalletSummary{}, fmt.Errorf("insert wallet: %w", err)
+		}
+	} else {
 		return WalletSummary{}, err
-	}
-
-	var walletID uuid.UUID
-	var createdAt time.Time
-	err = tx.QueryRow(ctx, `
-		INSERT INTO wallets (user_id, merchant_id, network, label, master_fingerprint, mnemonic_word_count, has_bip39_passphrase)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (user_id, network) DO UPDATE SET
-			label = EXCLUDED.label,
-			master_fingerprint = EXCLUDED.master_fingerprint,
-			mnemonic_word_count = EXCLUDED.mnemonic_word_count,
-			has_bip39_passphrase = EXCLUDED.has_bip39_passphrase,
-			updated_at = NOW()
-		RETURNING id, created_at
-	`, in.UserID, in.MerchantID, in.Network, strings.TrimSpace(in.Label), strings.ToLower(in.MasterFingerprint), in.MnemonicWordCount, in.HasBip39Passphrase).Scan(&walletID, &createdAt)
-	if err != nil {
-		return WalletSummary{}, fmt.Errorf("upsert wallet: %w", err)
 	}
 
 	const defaultGap = 20
@@ -174,14 +198,14 @@ func (r *Repository) RegisterWallet(ctx context.Context, in RegisterWalletInput)
 				external_descriptor = EXCLUDED.external_descriptor,
 				internal_descriptor = EXCLUDED.internal_descriptor
 			RETURNING id
-		`, walletID, in.Network, acct.Purpose, acct.AccountIndex, acct.DerivationPath,
+		`, existingWalletID, in.Network, acct.Purpose, acct.AccountIndex, acct.DerivationPath,
 			acct.AccountXpub, acct.ExternalDescriptor, acct.InternalDescriptor, defaultGap).Scan(&acctID)
 		if err != nil {
 			return WalletSummary{}, fmt.Errorf("upsert wallet account %s: %w", acct.Purpose, err)
 		}
 
 		for _, chain := range []string{"external", "internal"} {
-			if err := ensureAccountAddressRangeTx(ctx, tx, walletID, acctID, in.Network, acct.Purpose, acct.AccountXpub, chain, 0, defaultGap-1); err != nil {
+			if err := ensureAccountAddressRangeTx(ctx, tx, existingWalletID, acctID, in.Network, acct.Purpose, acct.AccountXpub, chain, 0, defaultGap-1); err != nil {
 				return WalletSummary{}, err
 			}
 		}
@@ -195,7 +219,7 @@ func (r *Repository) RegisterWallet(ctx context.Context, in RegisterWalletInput)
 		ActorID:      in.UserID.String(),
 		Action:       "wallet.registered",
 		ResourceType: "wallet",
-		ResourceID:   walletID.String(),
+		ResourceID:   existingWalletID.String(),
 		IPAddress:    in.IPAddress,
 		UserAgent:    in.UserAgent,
 		Metadata:     map[string]any{"fingerprint": strings.ToLower(in.MasterFingerprint)},
@@ -206,6 +230,335 @@ func (r *Repository) RegisterWallet(ctx context.Context, in RegisterWalletInput)
 	}
 
 	return r.GetWalletByUserAndNetwork(ctx, in.UserID, in.Network)
+}
+
+func (r *Repository) AddWalletForUser(ctx context.Context, in RegisterWalletInput) (WalletSummary, error) {
+	if in.MnemonicWordCount != 12 && in.MnemonicWordCount != 24 {
+		in.MnemonicWordCount = 12
+	}
+	in.Label = normalizeWalletLabel(in.Label)
+	fp := strings.ToLower(strings.TrimSpace(in.MasterFingerprint))
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return WalletSummary{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Lock all non-archived wallets owned by this user on this network.
+	rows, err := tx.Query(ctx, `
+		SELECT id
+		FROM wallets
+		WHERE user_id = $1 AND network = $2 AND archived_at IS NULL
+		ORDER BY created_at ASC, id ASC
+		FOR UPDATE
+	`, in.UserID, in.Network)
+	if err != nil {
+		return WalletSummary{}, err
+	}
+	activeCount := 0
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return WalletSummary{}, err
+		}
+		activeCount++
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return WalletSummary{}, err
+	}
+	rows.Close()
+
+	var restoreWalletID uuid.UUID
+	for _, acct := range in.Accounts {
+		var existingWalletID, ownerUserID uuid.UUID
+		var archivedAt *time.Time
+		cErr := tx.QueryRow(ctx, `
+			SELECT w.id, w.user_id, w.archived_at
+			FROM wallet_accounts wa
+			JOIN wallets w ON w.id = wa.wallet_id
+			WHERE wa.network = $1 AND wa.account_xpub = $2 AND wa.purpose = $3
+			FOR UPDATE OF w
+		`, in.Network, strings.TrimSpace(acct.AccountXpub), acct.Purpose).Scan(&existingWalletID, &ownerUserID, &archivedAt)
+		if cErr == nil {
+			if ownerUserID != in.UserID {
+				return WalletSummary{}, ErrWalletOwnershipConflict
+			}
+			if archivedAt == nil {
+				return WalletSummary{}, ErrWalletAlreadyExists
+			}
+			if restoreWalletID == uuid.Nil {
+				restoreWalletID = existingWalletID
+			} else if restoreWalletID != existingWalletID {
+				return WalletSummary{}, ErrWalletOwnershipConflict
+			}
+		} else if !errors.Is(cErr, pgx.ErrNoRows) {
+			return WalletSummary{}, fmt.Errorf("check existing wallet account: %w", cErr)
+		}
+	}
+
+	if activeCount >= MaxWalletsPerAccount {
+		return WalletSummary{}, ErrMaxWalletsReached
+	}
+
+	shouldActivate := in.Activate || activeCount == 0
+	if shouldActivate {
+		// Deactivate currently active wallet first to respect the partial unique index.
+		if _, err := tx.Exec(ctx, `
+			UPDATE wallets
+			SET is_active = FALSE, updated_at = NOW()
+			WHERE user_id = $1 AND network = $2 AND archived_at IS NULL AND is_active = TRUE
+		`, in.UserID, in.Network); err != nil {
+			return WalletSummary{}, err
+		}
+	}
+
+	var walletID uuid.UUID
+	auditAction := "wallet.added"
+	if restoreWalletID != uuid.Nil {
+		auditAction = "wallet.restored"
+		walletID = restoreWalletID
+		if _, err := tx.Exec(ctx, `
+			UPDATE wallets
+			SET archived_at = NULL,
+			    is_active = $3,
+			    label = $2,
+			    updated_at = NOW()
+			WHERE id = $1
+		`, walletID, in.Label, shouldActivate); err != nil {
+			return WalletSummary{}, fmt.Errorf("restore wallet: %w", err)
+		}
+	} else {
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO wallets (user_id, merchant_id, network, label, master_fingerprint, mnemonic_word_count, has_bip39_passphrase, is_active)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			RETURNING id
+		`, in.UserID, in.MerchantID, in.Network, in.Label, fp, in.MnemonicWordCount, in.HasBip39Passphrase, shouldActivate).Scan(&walletID); err != nil {
+			return WalletSummary{}, fmt.Errorf("insert additional wallet: %w", err)
+		}
+
+		const defaultGap = 20
+		for _, acct := range in.Accounts {
+			var acctID uuid.UUID
+			if err := tx.QueryRow(ctx, `
+				INSERT INTO wallet_accounts (
+					wallet_id, network, purpose, account_index, derivation_path,
+					account_xpub, external_descriptor, internal_descriptor, gap_limit
+				) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+				RETURNING id
+			`, walletID, in.Network, acct.Purpose, acct.AccountIndex, acct.DerivationPath,
+				strings.TrimSpace(acct.AccountXpub), strings.TrimSpace(acct.ExternalDescriptor), strings.TrimSpace(acct.InternalDescriptor), defaultGap).Scan(&acctID); err != nil {
+				return WalletSummary{}, fmt.Errorf("insert wallet account %s: %w", acct.Purpose, err)
+			}
+
+			for _, chain := range []string{"external", "internal"} {
+				if err := ensureAccountAddressRangeTx(ctx, tx, walletID, acctID, in.Network, acct.Purpose, strings.TrimSpace(acct.AccountXpub), chain, 0, defaultGap-1); err != nil {
+					return WalletSummary{}, err
+				}
+			}
+		}
+	}
+
+	_ = InsertAuditTx(ctx, tx, AuditLogInput{
+		UserID:       &in.UserID,
+		MerchantID:   &in.MerchantID,
+		Network:      in.Network,
+		ActorType:    "user",
+		ActorID:      in.UserID.String(),
+		Action:       auditAction,
+		ResourceType: "wallet",
+		ResourceID:   walletID.String(),
+		IPAddress:    in.IPAddress,
+		UserAgent:    in.UserAgent,
+		Metadata:     map[string]any{"fingerprint": fp, "label": in.Label},
+	})
+
+	if err := tx.Commit(ctx); err != nil {
+		return WalletSummary{}, err
+	}
+
+	return r.GetWalletByIDAndUser(ctx, walletID, in.UserID, in.Network)
+}
+
+func (r *Repository) ActivateWalletForUser(
+	ctx context.Context,
+	userID, merchantID, walletID uuid.UUID,
+	network, ipAddress, userAgent string,
+) (WalletSummary, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return WalletSummary{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rows, err := tx.Query(ctx, `
+		SELECT id
+		FROM wallets
+		WHERE user_id = $1 AND network = $2 AND archived_at IS NULL
+		FOR UPDATE
+	`, userID, network)
+	if err != nil {
+		return WalletSummary{}, err
+	}
+	found := false
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return WalletSummary{}, err
+		}
+		if id == walletID {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return WalletSummary{}, err
+	}
+	rows.Close()
+
+	if !found {
+		return WalletSummary{}, ErrWalletNotFound
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE wallets
+		SET is_active = FALSE, updated_at = NOW()
+		WHERE user_id = $1 AND network = $2 AND archived_at IS NULL AND is_active = TRUE
+	`, userID, network); err != nil {
+		return WalletSummary{}, err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE wallets
+		SET is_active = TRUE, updated_at = NOW()
+		WHERE id = $1
+	`, walletID); err != nil {
+		return WalletSummary{}, err
+	}
+
+	_ = InsertAuditTx(ctx, tx, AuditLogInput{
+		UserID:       &userID,
+		MerchantID:   &merchantID,
+		Network:      network,
+		ActorType:    "user",
+		ActorID:      userID.String(),
+		Action:       "wallet.switched",
+		ResourceType: "wallet",
+		ResourceID:   walletID.String(),
+		IPAddress:    ipAddress,
+		UserAgent:    userAgent,
+	})
+
+	if err := tx.Commit(ctx); err != nil {
+		return WalletSummary{}, err
+	}
+	return r.GetWalletByUserAndNetwork(ctx, userID, network)
+}
+
+func (r *Repository) DeleteWalletForUser(
+	ctx context.Context,
+	userID, merchantID, walletID uuid.UUID,
+	network, ipAddress, userAgent string,
+) (WalletSummary, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return WalletSummary{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	type lockedWallet struct {
+		id       uuid.UUID
+		isActive bool
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT id, is_active
+		FROM wallets
+		WHERE user_id = $1 AND network = $2 AND archived_at IS NULL
+		ORDER BY created_at ASC, id ASC
+		FOR UPDATE
+	`, userID, network)
+	if err != nil {
+		return WalletSummary{}, err
+	}
+
+	var locked []lockedWallet
+	targetIdx := -1
+	for rows.Next() {
+		var lw lockedWallet
+		if err := rows.Scan(&lw.id, &lw.isActive); err != nil {
+			rows.Close()
+			return WalletSummary{}, err
+		}
+		if lw.id == walletID {
+			targetIdx = len(locked)
+		}
+		locked = append(locked, lw)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return WalletSummary{}, err
+	}
+	rows.Close()
+
+	if targetIdx == -1 {
+		return WalletSummary{}, ErrWalletNotFound
+	}
+	if len(locked) <= 1 {
+		return WalletSummary{}, ErrCannotDeleteLastWallet
+	}
+
+	// Cancel any pending unsigned withdrawal drafts on the archived wallet to release UTXO reservations.
+	if _, err := tx.Exec(ctx, `
+		UPDATE withdrawals
+		SET status = 'cancelled', updated_at = NOW()
+		WHERE wallet_id = $1 AND status = 'pending_signature'
+	`, walletID); err != nil {
+		return WalletSummary{}, err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE wallets
+		SET is_active = FALSE, archived_at = NOW(), updated_at = NOW()
+		WHERE id = $1
+	`, walletID); err != nil {
+		return WalletSummary{}, err
+	}
+
+	wasActive := locked[targetIdx].isActive
+	if wasActive {
+		for _, lw := range locked {
+			if lw.id != walletID {
+				if _, err := tx.Exec(ctx, `
+					UPDATE wallets
+					SET is_active = TRUE, updated_at = NOW()
+					WHERE id = $1
+				`, lw.id); err != nil {
+					return WalletSummary{}, err
+				}
+				break
+			}
+		}
+	}
+
+	_ = InsertAuditTx(ctx, tx, AuditLogInput{
+		UserID:       &userID,
+		MerchantID:   &merchantID,
+		Network:      network,
+		ActorType:    "user",
+		ActorID:      userID.String(),
+		Action:       "wallet.deleted",
+		ResourceType: "wallet",
+		ResourceID:   walletID.String(),
+		IPAddress:    ipAddress,
+		UserAgent:    userAgent,
+	})
+
+	if err := tx.Commit(ctx); err != nil {
+		return WalletSummary{}, err
+	}
+	return r.GetWalletByUserAndNetwork(ctx, userID, network)
 }
 
 func ensureAccountAddressRangeTx(
@@ -242,19 +595,7 @@ func ensureAccountAddressRangeTx(
 	return nil
 }
 
-func (r *Repository) GetWalletByUserAndNetwork(ctx context.Context, userID uuid.UUID, network string) (WalletSummary, error) {
-	var w WalletSummary
-	err := r.pool.QueryRow(ctx, `
-		SELECT id, merchant_id, network, label, master_fingerprint, mnemonic_word_count, has_bip39_passphrase, created_at
-		FROM wallets
-		WHERE user_id = $1 AND network = $2
-	`, userID, network).Scan(
-		&w.ID, &w.MerchantID, &w.Network, &w.Label, &w.MasterFingerprint, &w.MnemonicWordCount, &w.HasBip39Passphrase, &w.CreatedAt,
-	)
-	if err != nil {
-		return WalletSummary{}, err
-	}
-
+func (r *Repository) loadWalletAccounts(ctx context.Context, walletID uuid.UUID, network string) ([]WalletAccountRecord, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT wa.id, wa.purpose, wa.account_index, wa.derivation_path, wa.account_xpub,
 		       wa.external_descriptor, wa.internal_descriptor, wa.next_external_index, wa.next_internal_index, wa.gap_limit,
@@ -266,23 +607,104 @@ func (r *Repository) GetWalletByUserAndNetwork(ctx context.Context, userID uuid.
 		FROM wallet_accounts wa
 		WHERE wa.wallet_id = $1 AND wa.network = $2
 		ORDER BY wa.purpose ASC, wa.account_index ASC
-	`, w.ID, network)
+	`, walletID, network)
 	if err != nil {
-		return WalletSummary{}, err
+		return nil, err
 	}
 	defer rows.Close()
 
+	var accounts []WalletAccountRecord
 	for rows.Next() {
 		var a WalletAccountRecord
 		if err := rows.Scan(
 			&a.ID, &a.Purpose, &a.AccountIndex, &a.DerivationPath, &a.AccountXpub,
 			&a.ExternalDescriptor, &a.InternalDescriptor, &a.NextExternalIndex, &a.NextInternalIndex, &a.GapLimit, &a.PrimaryAddress,
 		); err != nil {
-			return WalletSummary{}, err
+			return nil, err
 		}
-		w.Accounts = append(w.Accounts, a)
+		accounts = append(accounts, a)
 	}
-	return w, rows.Err()
+	return accounts, rows.Err()
+}
+
+func (r *Repository) GetWalletByIDAndUser(ctx context.Context, walletID, userID uuid.UUID, network string) (WalletSummary, error) {
+	var w WalletSummary
+	err := r.pool.QueryRow(ctx, `
+		SELECT id, merchant_id, network, label, master_fingerprint, mnemonic_word_count, has_bip39_passphrase, is_active, created_at
+		FROM wallets
+		WHERE id = $1 AND user_id = $2 AND network = $3 AND archived_at IS NULL
+	`, walletID, userID, network).Scan(
+		&w.ID, &w.MerchantID, &w.Network, &w.Label, &w.MasterFingerprint, &w.MnemonicWordCount, &w.HasBip39Passphrase, &w.IsActive, &w.CreatedAt,
+	)
+	if err != nil {
+		return WalletSummary{}, err
+	}
+
+	accts, err := r.loadWalletAccounts(ctx, w.ID, network)
+	if err != nil {
+		return WalletSummary{}, err
+	}
+	w.Accounts = accts
+	return w, nil
+}
+
+func (r *Repository) GetWalletByUserAndNetwork(ctx context.Context, userID uuid.UUID, network string) (WalletSummary, error) {
+	var w WalletSummary
+	err := r.pool.QueryRow(ctx, `
+		SELECT id, merchant_id, network, label, master_fingerprint, mnemonic_word_count, has_bip39_passphrase, is_active, created_at
+		FROM wallets
+		WHERE user_id = $1 AND network = $2 AND archived_at IS NULL
+		ORDER BY is_active DESC, created_at ASC
+		LIMIT 1
+	`, userID, network).Scan(
+		&w.ID, &w.MerchantID, &w.Network, &w.Label, &w.MasterFingerprint, &w.MnemonicWordCount, &w.HasBip39Passphrase, &w.IsActive, &w.CreatedAt,
+	)
+	if err != nil {
+		return WalletSummary{}, err
+	}
+
+	accts, err := r.loadWalletAccounts(ctx, w.ID, network)
+	if err != nil {
+		return WalletSummary{}, err
+	}
+	w.Accounts = accts
+	return w, nil
+}
+
+func (r *Repository) ListWalletsByUserAndNetwork(ctx context.Context, userID uuid.UUID, network string) ([]WalletSummary, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, merchant_id, network, label, master_fingerprint, mnemonic_word_count, has_bip39_passphrase, is_active, created_at
+		FROM wallets
+		WHERE user_id = $1 AND network = $2 AND archived_at IS NULL
+		ORDER BY created_at ASC, id ASC
+	`, userID, network)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []WalletSummary
+	for rows.Next() {
+		var w WalletSummary
+		if err := rows.Scan(
+			&w.ID, &w.MerchantID, &w.Network, &w.Label, &w.MasterFingerprint, &w.MnemonicWordCount, &w.HasBip39Passphrase, &w.IsActive, &w.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	for i := range out {
+		accts, err := r.loadWalletAccounts(ctx, out[i].ID, network)
+		if err != nil {
+			return nil, err
+		}
+		out[i].Accounts = accts
+	}
+	return out, nil
 }
 
 func (r *Repository) DeriveNextReceiveAddress(ctx context.Context, userID uuid.UUID, network, purpose string) (WalletAddressRecord, error) {
@@ -302,8 +724,13 @@ func (r *Repository) DeriveNextReceiveAddress(ctx context.Context, userID uuid.U
 		SELECT wa.wallet_id, wa.id, wa.account_xpub, wa.next_external_index, wa.gap_limit
 		FROM wallet_accounts wa
 		JOIN wallets w ON w.id = wa.wallet_id
-		WHERE w.user_id = $1 AND wa.network = $2 AND wa.purpose = $3 AND wa.account_index = 0
-		FOR UPDATE
+		WHERE w.user_id = $1
+		  AND w.is_active = TRUE
+		  AND w.archived_at IS NULL
+		  AND wa.network = $2
+		  AND wa.purpose = $3
+		  AND wa.account_index = 0
+		FOR UPDATE OF wa
 	`, userID, network, purpose).Scan(&walletID, &accountID, &accountXpub, &nextIdx, &gapLimit)
 	if err != nil {
 		return WalletAddressRecord{}, err

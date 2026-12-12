@@ -7,7 +7,7 @@ services:
     command: ['-conf=/etc/bitcoin/bitcoin.conf']
     volumes:
       - signet_bitcoin_data:/home/bitcoin/.bitcoin
-      - ./bitcoin.conf:/etc/bitcoin/bitcoin.conf:ro
+      - ${SIGNET_BITCOIN_CONF:-./bitcoin.conf}:/etc/bitcoin/bitcoin.conf:ro
     healthcheck:
       test: ['CMD', 'bitcoin-cli', '-conf=/etc/bitcoin/bitcoin.conf', 'getblockchaininfo']
       interval: 10s
@@ -68,11 +68,11 @@ services:
       ZMQ_RAWTX_ADDR: ${ZMQ_RAWTX_ADDR:-tcp://bitcoind:28332}
       ZMQ_HASHBLOCK_ADDR: ${ZMQ_HASHBLOCK_ADDR:-tcp://bitcoind:28333}
       API_LISTEN_ADDR: :8081
-      ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-http://localhost:8082}
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8082}
+      ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-http://localhost:3000}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3000}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?GOOGLE_CLIENT_ID must be set}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:?GOOGLE_CLIENT_SECRET must be set}
-      GOOGLE_REDIRECT_URL: ${GOOGLE_REDIRECT_URL:-http://localhost:8082/api/v1/auth/google/callback}
+      GOOGLE_REDIRECT_URL: ${GOOGLE_REDIRECT_URL:-http://localhost:3000/api/v1/auth/google/callback}
       OAUTH_REGTEST_STUB_ENABLED: 'false'
       SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET must be set}
       WEBHOOK_ENC_KEY: ${WEBHOOK_ENC_KEY:?WEBHOOK_ENC_KEY must be set}
@@ -82,6 +82,7 @@ services:
       PLATFORM_FEE_BPS: ${PLATFORM_FEE_BPS:-0}
       PLATFORM_TREASURY_XPUB: ${PLATFORM_TREASURY_XPUB:-}
       PLATFORM_FEE_MIN_SATS: ${PLATFORM_FEE_MIN_SATS:-546}
+      MAX_SINGLE_WITHDRAWAL_SATS: ${MAX_SINGLE_WITHDRAWAL_SATS:-0}
       ADMIN_EMAILS: ${ADMIN_EMAILS:-}
     depends_on:
       postgres:
@@ -115,6 +116,9 @@ services:
       BITCOIN_RPC_PASS: ${BITCOIN_RPC_PASS:?BITCOIN_RPC_PASS must be set}
       ZMQ_RAWTX_ADDR: ${ZMQ_RAWTX_ADDR:-tcp://bitcoind:28332}
       ZMQ_HASHBLOCK_ADDR: ${ZMQ_HASHBLOCK_ADDR:-tcp://bitcoind:28333}
+      ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-http://localhost:3000}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3000}
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET must be set}
       WEBHOOK_ENC_KEY: ${WEBHOOK_ENC_KEY:?WEBHOOK_ENC_KEY must be set}
       SCANNER_POLL_INTERVAL_SECONDS: ${SCANNER_POLL_INTERVAL_SECONDS:-10}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
@@ -156,7 +160,7 @@ services:
     container_name: btc-gateway-signet-nginx
     restart: unless-stopped
     ports:
-      - '${SIGNET_HTTP_PORT:-8082}:80'
+      - '${SIGNET_HTTP_PORT:-3000}:80'
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
     depends_on:

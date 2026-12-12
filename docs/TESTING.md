@@ -1,4 +1,4 @@
-# Testing Guide — BTC Gateway
+# Testing Guide — Zacrypt
 
 ## 1. Go Unit Tests
 ```powershell

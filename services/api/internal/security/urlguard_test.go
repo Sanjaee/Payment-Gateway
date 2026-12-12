@@ -78,6 +78,18 @@ func TestValidateHexColorAndSanitizeCSV(t *testing.T) {
 	if got := SanitizeCSVCell("=CMD|' /C calc'!A0"); got != "'=CMD|' /C calc'!A0" {
 		t.Fatalf("unexpected CSV sanitization: %q", got)
 	}
+	formulaPayloads := []string{
+		"\n=1+1",
+		" =CMD|' /C calc'!A0",
+		"+123",
+		"-123",
+		"@SUM(A1)",
+	}
+	for _, p := range formulaPayloads {
+		if got := SanitizeCSVCell(p); got != "'"+p {
+			t.Fatalf("expected formula payload %q to be prefixed, got %q", p, got)
+		}
+	}
 	if got := SanitizeCSVCell("Acme Store"); got != "Acme Store" {
 		t.Fatalf("unexpected normal CSV cell change: %q", got)
 	}

@@ -1,4 +1,4 @@
-# Architecture — BTC Gateway
+# Architecture — Zacrypt
 
 ## Monorepo Topology
 - `apps/web/`: Next.js 15 App Router (TypeScript strict, Tailwind CSS v4, TanStack Query, React Hook Form + Zod, Zustand, `@scure/bip39`, `@scure/bip32`, `@scure/btc-signer`). Runs as a standalone Node 24 server on port `3000` behind Nginx.

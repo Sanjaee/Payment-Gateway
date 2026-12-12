@@ -14,9 +14,15 @@ import {
   CardHeader,
   CardTitle,
   Input,
-  Label,
-  Select
+  Label
 } from '@/components/ui/primitives';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue
+} from '@/components/ui/select';
 import { apiRequest } from '@/lib/api/client';
 import { formatDateTime } from '@/lib/utils';
 
@@ -114,10 +120,15 @@ export default function IPAllowlistPage() {
                 <Label>Environment</Label>
                 <Select
                   value={environment}
-                  onChange={(e) => setEnvironment(e.target.value as 'test' | 'live')}
+                  onValueChange={(v) => setEnvironment(v as 'test' | 'live')}
                 >
-                  <option value="live">Live</option>
-                  <option value="test">Test</option>
+                  <SelectTrigger className="w-full rounded-lg border-[var(--border)] bg-[var(--bg)]">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent position="popper">
+                    <SelectItem value="live">Live</SelectItem>
+                    <SelectItem value="test">Test</SelectItem>
+                  </SelectContent>
                 </Select>
               </div>
               <div>

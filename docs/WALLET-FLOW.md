@@ -1,4 +1,4 @@
-# Wallet & Transaction Flow — BTC Gateway
+# Wallet & Transaction Flow — Zacrypt
 
 1. **Google OAuth + Onboarding**:
    - User authenticates via Google OAuth (`email_verified = true`).

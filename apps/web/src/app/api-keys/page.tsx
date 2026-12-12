@@ -17,9 +17,16 @@ import {
   Input,
   Label,
   Modal,
-  Select,
   StatusBadge
 } from '@/components/ui/primitives';
+import { Checkbox } from '@/components/ui/checkbox';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue
+} from '@/components/ui/select';
 import { apiRequest } from '@/lib/api/client';
 import { formatDateTime } from '@/lib/utils';
 
@@ -159,10 +166,15 @@ export default function ApiKeysPage() {
                   <Label>Environment</Label>
                   <Select
                     value={environment}
-                    onChange={(e) => setEnvironment(e.target.value as 'test' | 'live')}
+                    onValueChange={(v) => setEnvironment(v as 'test' | 'live')}
                   >
-                    <option value="test">Test</option>
-                    <option value="live">Live</option>
+                    <SelectTrigger className="w-full rounded-lg border-[var(--border)] bg-[var(--bg)]">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent position="popper">
+                      <SelectItem value="test">Test</SelectItem>
+                      <SelectItem value="live">Live</SelectItem>
+                    </SelectContent>
                   </Select>
                 </div>
                 <div>
@@ -185,10 +197,9 @@ export default function ApiKeysPage() {
                       key={p.id}
                       className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs cursor-pointer"
                     >
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         checked={selectedPerms.includes(p.id)}
-                        onChange={() => togglePerm(p.id)}
+                        onCheckedChange={() => togglePerm(p.id)}
                       />
                       <span>{p.label}</span>
                     </label>

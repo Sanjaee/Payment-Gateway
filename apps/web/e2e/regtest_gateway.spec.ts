@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 const TEST_REG_DEST = 'bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080';
 
-test('Full non-custodial BTC Gateway Regtest E2E flow', async ({ page, browser }) => {
+test('Full non-custodial Zacrypt Regtest E2E flow', async ({ page, browser }) => {
   const uniqueEmail = `e2e-${Date.now()}@regtest.local`;
   const leakedSecrets: string[] = [];
   let capturedMnemonicWords: string[] = [];
@@ -38,7 +38,7 @@ test('Full non-custodial BTC Gateway Regtest E2E flow', async ({ page, browser }
   expect(wordMatches.length).toBe(12);
   capturedMnemonicWords = wordMatches;
 
-  await page.locator('input[type="checkbox"]').check();
+  await page.getByRole('checkbox').click();
   await page.click('button:has-text("Verify Backup Words")');
 
   // Fill the 3 randomized word prompts

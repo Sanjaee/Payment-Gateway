@@ -45,6 +45,7 @@ type FeeEstimate struct {
 	NormalSatVB        int    `json:"normal_sat_vb"`
 	FastSatVB          int    `json:"fast_sat_vb"`
 	MinRelaySatVB      int    `json:"min_relay_sat_vb"`
+	MinWithdrawalSats  int64  `json:"min_withdrawal_sats"`
 	PlatformFeeBPS     int    `json:"platform_fee_bps"`
 	PlatformFeeMinSats int64  `json:"platform_fee_min_sats"`
 	PlatformFeeEnabled bool   `json:"platform_fee_enabled"`
@@ -74,6 +75,22 @@ func NewService(repo *repository.Repository, rpc *bitcoin.RPCClient, network str
 		pfCfg.MinSats = DustThresholdSats
 	}
 	return &Service{repo: repo, rpc: rpc, network: network, pfCfg: pfCfg}
+}
+
+// MinWithdrawalSats returns the minimum withdrawal amount in satoshis required
+// so that the platform fee output meets the dust floor when platform fees are enabled.
+func MinWithdrawalSats(feeBPS int, minSats int64, enabled bool) int64 {
+	if !enabled || feeBPS <= 0 {
+		return DustThresholdSats
+	}
+	if minSats < DustThresholdSats {
+		minSats = DustThresholdSats
+	}
+	minAmt := (minSats*10000 + int64(feeBPS) - 1) / int64(feeBPS)
+	if minAmt < DustThresholdSats {
+		return DustThresholdSats
+	}
+	return minAmt
 }
 
 // ComputePlatformFeeSats calculates the platform fee in integer satoshis, skipping fees below the dust floor.
@@ -112,6 +129,7 @@ func (s *Service) EstimateFees(ctx context.Context) FeeEstimate {
 		NormalSatVB:        normal,
 		FastSatVB:          fast,
 		MinRelaySatVB:      1,
+		MinWithdrawalSats:  MinWithdrawalSats(s.pfCfg.FeeBPS, s.pfCfg.MinSats, s.pfCfg.Enabled()),
 		PlatformFeeBPS:     s.pfCfg.FeeBPS,
 		PlatformFeeMinSats: s.pfCfg.MinSats,
 		PlatformFeeEnabled: s.pfCfg.Enabled(),
@@ -129,7 +147,8 @@ func (s *Service) MaxSpendableSats(ctx context.Context, walletID uuid.UUID, dest
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("%w: %v", ErrInvalidWithdrawal, err)
 	}
-	utxos, err := s.repo.ListSpendableUTXOs(ctx, walletID, s.network)
+	_ = s.repo.ExpireStalePendingWithdrawals(ctx, walletID, s.network, PendingWithdrawalTTL)
+	utxos, err := s.repo.ListSpendableUTXOsForMaxSpend(ctx, walletID, s.network)
 	if err != nil {
 		return 0, 0, 0, err
 	}
@@ -141,6 +160,10 @@ func (s *Service) MaxSpendableSats(ctx context.Context, walletID uuid.UUID, dest
 	)
 	if err != nil {
 		return 0, 0, 0, err
+	}
+	minWithdraw := MinWithdrawalSats(s.pfCfg.FeeBPS, s.pfCfg.MinSats, s.pfCfg.Enabled())
+	if sendAmt < minWithdraw {
+		return 0, 0, 0, fmt.Errorf("%w: minimum withdrawal is %d sats", ErrInvalidWithdrawal, minWithdraw)
 	}
 	return sendAmt, minerFee, platformFee, nil
 }
@@ -168,11 +191,15 @@ func (s *Service) PreparePSBT(ctx context.Context, req PrepareRequest) (reposito
 	if req.FeeRateSatVB > MaxFeeRateSatVB {
 		return repository.WithdrawalRecord{}, fmt.Errorf("%w: fee_rate_sat_vb exceeds maximum (%d)", ErrInvalidWithdrawal, MaxFeeRateSatVB)
 	}
-	if !req.SendMax && req.AmountSats < DustThresholdSats {
-		return repository.WithdrawalRecord{}, fmt.Errorf("%w: amount must be at least %d sats", ErrInvalidWithdrawal, DustThresholdSats)
+	minWithdraw := MinWithdrawalSats(s.pfCfg.FeeBPS, s.pfCfg.MinSats, s.pfCfg.Enabled())
+	if !req.SendMax && req.AmountSats < minWithdraw {
+		return repository.WithdrawalRecord{}, fmt.Errorf("%w: minimum withdrawal is %d sats", ErrInvalidWithdrawal, minWithdraw)
 	}
 
 	_ = s.repo.ExpireStalePendingWithdrawals(ctx, req.WalletID, s.network, PendingWithdrawalTTL)
+	if req.RequestedByAPIKey == nil {
+		_ = s.repo.CancelPendingDashboardWithdrawals(ctx, req.WalletID, s.network)
+	}
 	activePending, err := s.repo.CountActivePendingWithdrawals(ctx, req.WalletID, s.network)
 	if err != nil {
 		return repository.WithdrawalRecord{}, err
@@ -194,6 +221,9 @@ func (s *Service) PreparePSBT(ctx context.Context, req PrepareRequest) (reposito
 	)
 	if err != nil {
 		return repository.WithdrawalRecord{}, err
+	}
+	if sendAmt < minWithdraw {
+		return repository.WithdrawalRecord{}, fmt.Errorf("%w: minimum withdrawal is %d sats", ErrInvalidWithdrawal, minWithdraw)
 	}
 	if s.pfCfg.MaxSingleWithdrawalSats > 0 && sendAmt > s.pfCfg.MaxSingleWithdrawalSats {
 		return repository.WithdrawalRecord{}, fmt.Errorf("%w: amount exceeds max single withdrawal limit (%d sats)", ErrInvalidWithdrawal, s.pfCfg.MaxSingleWithdrawalSats)

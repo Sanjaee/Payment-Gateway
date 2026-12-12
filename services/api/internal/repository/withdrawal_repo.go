@@ -56,6 +56,16 @@ type WithdrawalRecord struct {
 }
 
 func (r *Repository) ListSpendableUTXOs(ctx context.Context, walletID uuid.UUID, network string) ([]SelectedUTXORef, error) {
+	return r.listSpendableUTXOs(ctx, walletID, network, false)
+}
+
+// ListSpendableUTXOsForMaxSpend excludes only API-key reservations so abandoned
+// interactive dashboard drafts never make "Use Max" report insufficient confirmed funds.
+func (r *Repository) ListSpendableUTXOsForMaxSpend(ctx context.Context, walletID uuid.UUID, network string) ([]SelectedUTXORef, error) {
+	return r.listSpendableUTXOs(ctx, walletID, network, true)
+}
+
+func (r *Repository) listSpendableUTXOs(ctx context.Context, walletID uuid.UUID, network string, onlyAPIReservations bool) ([]SelectedUTXORef, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT u.txid, u.vout, u.amount_sats, u.address, u.purpose, u.chain,
 		       u.derivation_index, encode(u.script_pubkey, 'hex'), wa.pubkey_hex, w.master_fingerprint
@@ -73,11 +83,12 @@ func (r *Repository) ListSpendableUTXOs(ctx context.Context, walletID uuid.UUID,
 		      AND wd.network = u.network
 		      AND wd.status = 'pending_signature'
 		      AND wd.created_at > NOW() - INTERVAL '15 minutes'
+		      AND (NOT $3 OR wd.requested_via_api_key_id IS NOT NULL)
 		      AND elem->>'txid' = u.txid
 		      AND (elem->>'vout')::int = u.vout
 		  )
 		ORDER BY u.amount_sats DESC
-	`, walletID, network)
+	`, walletID, network, onlyAPIReservations)
 	if err != nil {
 		return nil, err
 	}
@@ -186,6 +197,52 @@ func (r *Repository) ExpireStalePendingWithdrawals(ctx context.Context, walletID
 			SET status = 'cancelled', updated_at = NOW()
 			WHERE withdrawal_id = ANY($1) AND status = 'pending_signature'
 		`, expiredIDs); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit(ctx)
+}
+
+// CancelPendingDashboardWithdrawals cancels previous unsigned interactive dashboard drafts
+// for a wallet so abandoned modals do not lock UTXOs or exhaust pending limits.
+func (r *Repository) CancelPendingDashboardWithdrawals(ctx context.Context, walletID uuid.UUID, network string) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var cancelledIDs []uuid.UUID
+	rows, err := tx.Query(ctx, `
+		UPDATE withdrawals
+		SET status = 'cancelled', updated_at = NOW()
+		WHERE wallet_id = $1
+		  AND network = $2
+		  AND status = 'pending_signature'
+		  AND requested_via_api_key_id IS NULL
+		RETURNING id
+	`, walletID, network)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id uuid.UUID
+		if rows.Scan(&id) == nil {
+			cancelledIDs = append(cancelledIDs, id)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	if len(cancelledIDs) > 0 {
+		if _, err := tx.Exec(ctx, `
+			UPDATE platform_fee_records
+			SET status = 'cancelled', updated_at = NOW()
+			WHERE withdrawal_id = ANY($1) AND status = 'pending_signature'
+		`, cancelledIDs); err != nil {
 			return err
 		}
 	}

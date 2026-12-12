@@ -22,6 +22,7 @@ export const WalletSummarySchema = z.object({
   master_fingerprint: z.string(),
   mnemonic_word_count: z.number(),
   has_bip39_passphrase: z.boolean(),
+  is_active: z.boolean().optional().default(true),
   created_at: z.string(),
   accounts: z.array(WalletAccountSchema).default([])
 });
@@ -167,8 +168,58 @@ export const AuthMeSchema = z.object({
   csrf_token: z.string(),
   has_wallet: z.boolean(),
   wallet: WalletSummarySchema.nullable().optional(),
+  wallets: z.array(WalletSummarySchema).optional().default([]),
+  auth_method: z.enum(['google', 'wallet']).optional().default('google'),
+  can_manage_multi_wallet: z.boolean().optional().default(false),
   network: z.enum(['regtest', 'signet', 'mainnet']),
   is_admin: z.boolean().optional().default(false)
+});
+
+export const AdminUserRowSchema = z.object({
+  id: z.string(),
+  email: z.string(),
+  email_verified: z.boolean(),
+  full_name: z.string(),
+  status: z.enum(['active', 'suspended']),
+  is_admin: z.boolean(),
+  created_at: z.string(),
+  merchant_id: z.string().nullable().optional(),
+  merchant_name: z.string(),
+  has_wallet: z.boolean(),
+  wallet_label: z.string(),
+  master_fingerprint: z.string(),
+  wallet_created_at: z.string().nullable().optional(),
+  confirmed_sats: z.number(),
+  unconfirmed_sats: z.number(),
+  total_balance_sats: z.number(),
+  invoice_count: z.number(),
+  paid_invoice_count: z.number(),
+  withdrawal_count: z.number(),
+  platform_fee_paid_sats: z.number(),
+  active_api_keys: z.number(),
+  active_sessions: z.number(),
+  last_seen_at: z.string().nullable().optional()
+});
+
+export const AdminUsersSummarySchema = z.object({
+  total_users: z.number(),
+  active_users: z.number(),
+  suspended_users: z.number(),
+  wallets_connected: z.number(),
+  total_confirmed_sats: z.number(),
+  total_unconfirmed_sats: z.number(),
+  total_invoices: z.number(),
+  total_withdrawals: z.number(),
+  total_platform_fee_sats: z.number()
+});
+
+export const AdminUsersResponseSchema = z.object({
+  network: z.enum(['regtest', 'signet', 'mainnet']),
+  summary: AdminUsersSummarySchema,
+  users: z.array(AdminUserRowSchema),
+  total_filtered: z.number(),
+  limit: z.number(),
+  offset: z.number()
 });
 
 export type WalletSummary = z.infer<typeof WalletSummarySchema>;
@@ -177,3 +228,6 @@ export type InvoiceRecord = z.infer<typeof InvoiceSchema>;
 export type WithdrawalRecord = z.infer<typeof WithdrawalSchema>;
 export type TransactionListItem = z.infer<typeof TransactionItemSchema>;
 export type AuthMeResponse = z.infer<typeof AuthMeSchema>;
+export type AdminUserRow = z.infer<typeof AdminUserRowSchema>;
+export type AdminUsersSummary = z.infer<typeof AdminUsersSummarySchema>;
+export type AdminUsersResponse = z.infer<typeof AdminUsersResponseSchema>;

@@ -3,7 +3,7 @@
 import { create } from 'zustand';
 import { mnemonicToMasterSeed } from '@/lib/bitcoin/mnemonic';
 import { zeroBytes } from '@/lib/bitcoin/derivation';
-import { unlockVault } from '@/lib/bitcoin/vault';
+import { listVaultMetadata, unlockVault } from '@/lib/bitcoin/vault';
 
 const VAULT_IDLE_LOCK_MS = 10 * 60 * 1000;
 let idleLockTimer: ReturnType<typeof setTimeout> | null = null;
@@ -12,6 +12,7 @@ let unloadBound = false;
 interface VaultState {
   isUnlocked: boolean;
   unlockedWalletId: string | null;
+  unlockedFingerprint: string | null;
   seed: Uint8Array | null;
   wsConnected: boolean;
   setWsConnected: (connected: boolean) => void;
@@ -26,12 +27,21 @@ interface VaultState {
 export const useVaultStore = create<VaultState>((set, get) => ({
   isUnlocked: false,
   unlockedWalletId: null,
+  unlockedFingerprint: null,
   seed: null,
   wsConnected: false,
   setWsConnected: (wsConnected) => set({ wsConnected }),
   unlockWithPassword: async (walletId, password, passphrase = '') => {
     const mnemonic = await unlockVault(walletId, password);
     const seed = await mnemonicToMasterSeed(mnemonic, passphrase);
+    let fingerprint: string | null = null;
+    try {
+      const metas = await listVaultMetadata();
+      fingerprint =
+        metas.find((m) => m.walletId === walletId)?.fingerprint?.toLowerCase() ?? null;
+    } catch {
+      fingerprint = null;
+    }
     const prevSeed = get().seed;
     if (prevSeed) zeroBytes(prevSeed);
     if (idleLockTimer) clearTimeout(idleLockTimer);
@@ -49,6 +59,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     set({
       isUnlocked: true,
       unlockedWalletId: walletId,
+      unlockedFingerprint: fingerprint,
       seed
     });
   },
@@ -62,6 +73,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
     set({
       isUnlocked: false,
       unlockedWalletId: null,
+      unlockedFingerprint: null,
       seed: null
     });
   }

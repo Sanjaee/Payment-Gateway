@@ -1168,7 +1168,7 @@
     function openSnapPopup() {
       if (!activeInvoice) return;
       const invoiceUrl = activeInvoice.invoice_url || `${getBaseUrl()}/checkout/${activeInvoice.id}`;
-      window.open(`${invoiceUrl}?embed=snap`, 'btcGatewayInvoice', 'width=520,height=740,noopener');
+      window.open(`${invoiceUrl}?embed=snap`, 'zacryptInvoice', 'width=520,height=740,noopener');
     }
 
     function openSnapNewTab() {

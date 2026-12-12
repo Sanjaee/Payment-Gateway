@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowUpRight, Check, Lock, ShieldCheck, Unlock } from 'lucide-react';
+import { ArrowUpRight, Check, Clock, Lock, ShieldCheck, Unlock } from 'lucide-react';
 import {
   Alert,
   Button,
@@ -10,10 +10,16 @@ import {
   Input,
   Label,
   Modal,
-  Select,
   SlideTransition,
   type SlideDirection
 } from '@/components/ui/primitives';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue
+} from '@/components/ui/select';
 import { apiRequest, fetchAuthMe } from '@/lib/api/client';
 import type { WalletBalances, WalletSummary, WithdrawalRecord } from '@/lib/api/schemas';
 import { parseBtcStringToSats, validateBitcoinAddress } from '@/lib/bitcoin/address';
@@ -35,7 +41,7 @@ export function WithdrawModal({
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
-  const { isUnlocked, seed, unlockWithPassword } = useVaultStore();
+  const { isUnlocked, unlockedFingerprint, seed, unlockWithPassword } = useVaultStore();
 
   const { data: me } = useQuery({
     queryKey: ['auth-me'],
@@ -54,6 +60,7 @@ export function WithdrawModal({
         slow_sat_vb: number;
         normal_sat_vb: number;
         fast_sat_vb: number;
+        min_withdrawal_sats?: number;
         platform_fee_bps?: number;
         platform_fee_min_sats?: number;
         platform_fee_enabled?: boolean;
@@ -65,6 +72,7 @@ export function WithdrawModal({
   const [amountBtc, setAmountBtc] = useState('');
   const [feeTier, setFeeTier] = useState<'slow' | 'normal' | 'fast'>('normal');
   const [sendMax, setSendMax] = useState(false);
+  const [maxQuote, setMaxQuote] = useState<{ feeSats: number; platformFeeSats: number } | null>(null);
 
   const [prepared, setPrepared] = useState<WithdrawalRecord | null>(null);
   const [completed, setCompleted] = useState<WithdrawalRecord | null>(null);
@@ -79,6 +87,7 @@ export function WithdrawModal({
     setAmountBtc('');
     setFeeTier('normal');
     setSendMax(false);
+    setMaxQuote(null);
     setPrepared(null);
     setCompleted(null);
     setVaultPass('');
@@ -87,13 +96,32 @@ export function WithdrawModal({
   };
 
   useEffect(() => {
-    if (!open) {
-      const timer = window.setTimeout(resetForm, 180);
-      return () => window.clearTimeout(timer);
+    if (open) {
+      void queryClient.invalidateQueries({ queryKey: ['wallet-me'] });
+      return;
     }
-  }, [open]);
+    const timer = window.setTimeout(resetForm, 180);
+    return () => window.clearTimeout(timer);
+  }, [open, queryClient]);
+
+  const cancelPreparedDraft = async (wd: WithdrawalRecord | null) => {
+    if (!wd) return;
+    try {
+      await apiRequest(`/api/v1/withdrawals/${encodeURIComponent(wd.public_id)}/cancel`, {
+        method: 'POST'
+      });
+    } catch {
+      // ignore if already cancelled or expired
+    } finally {
+      void queryClient.invalidateQueries({ queryKey: ['withdrawals'] });
+      void queryClient.invalidateQueries({ queryKey: ['wallet-me'] });
+    }
+  };
 
   const handleClose = () => {
+    if (prepared && !completed) {
+      void cancelPreparedDraft(prepared);
+    }
     onClose();
   };
 
@@ -109,30 +137,37 @@ export function WithdrawModal({
 
   const spendableSats = walletData?.balances.spendable_sats ?? walletData?.balances.confirmed_sats ?? 0;
   const pendingSats = walletData?.balances.unconfirmed_sats ?? 0;
+  const hasOnlyPending = spendableSats <= 0 && pendingSats > 0;
+  const hasNoFundsAtAll = spendableSats <= 0 && pendingSats <= 0;
 
   const parsedSendSats = amountBtc.trim() ? parseBtcStringToSats(amountBtc) : 0n;
   const sendSats = parsedSendSats !== null && parsedSendSats > 0n ? Number(parsedSendSats) : 0;
   const feeBps = fees?.platform_fee_enabled ? (fees.platform_fee_bps ?? 0) : 0;
   const feeMinSats = fees?.platform_fee_min_sats ?? 546;
+  const minWithdrawSats =
+    fees?.min_withdrawal_sats ??
+    (feeBps > 0 ? Math.ceil((feeMinSats * 10000) / feeBps) : 546);
   const rawPlatformFee = feeBps > 0 && sendSats > 0 ? Math.floor((sendSats * feeBps) / 10000) : 0;
-  const estPlatformFeeSats = rawPlatformFee >= feeMinSats ? rawPlatformFee : 0;
-  const estMinerFeeSats = sendSats > 0 ? feeRate * 180 : 0;
+  const estPlatformFeeSats =
+    sendMax && maxQuote ? maxQuote.platformFeeSats : rawPlatformFee >= feeMinSats ? rawPlatformFee : 0;
+  const estMinerFeeSats = sendMax && maxQuote ? maxQuote.feeSats : sendSats > 0 ? feeRate * 180 : 0;
   const estTotalSats = sendSats + estMinerFeeSats + estPlatformFeeSats;
   const remainingAfterSats = spendableSats - estTotalSats;
+  const belowMinLive = !sendMax && sendSats > 0 && sendSats < minWithdrawSats;
   const insufficientLive = !sendMax && sendSats > 0 && remainingAfterSats < 0;
   const displayedAvailableSats = sendSats > 0 ? Math.max(0, remainingAfterSats) : spendableSats;
 
   const handleCalculateMax = async () => {
     setErrMsg('');
+    if (spendableSats <= 0) {
+      return;
+    }
     if (!destAddress.trim()) {
-      if (spendableSats <= 0) {
-        setErrMsg('No confirmed balance available.');
-        return;
-      }
       const afterMiner = Math.max(0, spendableSats - feeRate * 180);
       const estMax =
         feeBps > 0 ? Math.floor((afterMiner * 10000) / (10000 + feeBps)) : afterMiner;
       setAmountBtc(formatBtcFromSats(estMax));
+      setMaxQuote(null);
       setSendMax(true);
       return;
     }
@@ -143,20 +178,29 @@ export function WithdrawModal({
       return;
     }
     try {
-      const res = await apiRequest<{ max_send_sats: number; fee_sats: number }>(
-        '/api/v1/withdrawals/max-spend',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            destination_address: destAddress.trim(),
-            fee_rate_sat_vb: feeRate
-          })
-        }
-      );
+      const res = await apiRequest<{
+        max_send_sats: number;
+        fee_sats: number;
+        platform_fee_sats?: number;
+      }>('/api/v1/withdrawals/max-spend', {
+        method: 'POST',
+        body: JSON.stringify({
+          destination_address: destAddress.trim(),
+          fee_rate_sat_vb: feeRate
+        })
+      });
       setAmountBtc(formatBtcFromSats(res.max_send_sats));
+      setMaxQuote({
+        feeSats: res.fee_sats,
+        platformFeeSats: res.platform_fee_sats ?? 0
+      });
       setSendMax(true);
     } catch (err) {
-      setErrMsg(err instanceof Error ? err.message : 'Unable to compute max spend');
+      const msg = err instanceof Error ? err.message : 'Unable to compute max spend';
+      if (hasOnlyPending && /insufficient confirmed/i.test(msg)) {
+        return;
+      }
+      setErrMsg(msg);
     }
   };
 
@@ -171,9 +215,11 @@ export function WithdrawModal({
       return;
     }
 
-    const parsedSats = sendMax ? 546n : parseBtcStringToSats(amountBtc);
-    if (parsedSats === null || (!sendMax && parsedSats < 546n)) {
-      setErrMsg('Amount must be a valid decimal >= 0.00000546 BTC (546 sats).');
+    const parsedSats = sendMax ? BigInt(minWithdrawSats) : parseBtcStringToSats(amountBtc);
+    if (parsedSats === null || (!sendMax && parsedSats < BigInt(minWithdrawSats))) {
+      setErrMsg(
+        `Minimum withdrawal is ${formatBtcFromSats(minWithdrawSats)} BTC (${formatSats(minWithdrawSats)} sats).`
+      );
       return;
     }
     const amountSats = Number(parsedSats);
@@ -199,6 +245,10 @@ export function WithdrawModal({
     }
   };
 
+  const activeFp = walletData?.wallet?.master_fingerprint?.trim().toLowerCase() ?? '';
+  const vaultMatchesActive =
+    isUnlocked && Boolean(seed) && (!activeFp || unlockedFingerprint?.toLowerCase() === activeFp);
+
   const handleSignAndBroadcast = async () => {
     if (!prepared) return;
     setErrMsg('');
@@ -218,8 +268,8 @@ export function WithdrawModal({
         throw new Error('Security check failed: platform fee exceeds 10% safety cap.');
       }
 
-      let activeSeed = seed;
-      if (!isUnlocked || !activeSeed) {
+      let activeSeed = vaultMatchesActive ? seed : null;
+      if (!vaultMatchesActive || !activeSeed) {
         if (!vaultPass) {
           throw new Error('Enter your local wallet vault password to sign locally.');
         }
@@ -389,6 +439,23 @@ export function WithdrawModal({
 
           {!prepared ? (
             <form onSubmit={handlePreparePSBT} className="space-y-4">
+              {hasOnlyPending && (
+                <Alert tone="warning" title="Pending Balance in Mempool (~10 min)">
+                  You have{' '}
+                  <strong className="tabular-nums text-[var(--fg)]">
+                    {formatBtcFromSats(pendingSats)} BTC ({formatSats(pendingSats)} sats)
+                  </strong>{' '}
+                  still unconfirmed in the mempool. Estimated confirmation time:{' '}
+                  <strong className="text-[var(--fg)]">~10 minutes</strong> (waiting for 1 block). You can withdraw this balance as soon as it receives 1 confirmation.
+                </Alert>
+              )}
+
+              {hasNoFundsAtAll && (
+                <Alert tone="info" title="No Spendable Balance Yet">
+                  Your wallet currently has 0 BTC. Deposit BTC first to make a withdrawal.
+                </Alert>
+              )}
+
               <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-4 py-3">
                 <div>
                   <div className="text-[11px] font-medium text-[var(--fg-muted)]">Available balance</div>
@@ -419,7 +486,7 @@ export function WithdrawModal({
                   ) : (
                     pendingSats > 0 && (
                       <div className="text-[11px] tabular-nums text-amber-400">
-                        +{formatBtcFromSats(pendingSats)} BTC pending
+                        +{formatBtcFromSats(pendingSats)} BTC in mempool (~10 min)
                       </div>
                     )
                   )}
@@ -431,8 +498,17 @@ export function WithdrawModal({
                 <Input
                   id="wd-dest"
                   value={destAddress}
-                  onChange={(e) => setDestAddress(e.target.value)}
-                  placeholder={activeNetwork === 'mainnet' ? 'bc1q...' : 'bcrt1q...'}
+                  onChange={(e) => {
+                    setMaxQuote(null);
+                    setDestAddress(e.target.value);
+                  }}
+                  placeholder={
+                    activeNetwork === 'mainnet'
+                      ? 'bc1q...'
+                      : activeNetwork === 'signet'
+                        ? 'tb1q...'
+                        : 'bcrt1q...'
+                  }
                   required
                 />
               </div>
@@ -443,8 +519,9 @@ export function WithdrawModal({
                     <Label className="mb-0" htmlFor="wd-amt">Amount (BTC)</Label>
                     <button
                       type="button"
+                      disabled={spendableSats <= 0}
                       onClick={handleCalculateMax}
-                      className="text-[11px] font-medium text-[#F7931A] hover:underline cursor-pointer"
+                      className="text-[11px] font-medium text-[#F7931A] hover:underline disabled:opacity-40 disabled:no-underline cursor-pointer disabled:cursor-not-allowed"
                     >
                       Use Max
                     </button>
@@ -455,6 +532,7 @@ export function WithdrawModal({
                     value={amountBtc}
                     onChange={(e) => {
                       setSendMax(false);
+                      setMaxQuote(null);
                       setAmountBtc(e.target.value);
                     }}
                     required
@@ -464,11 +542,19 @@ export function WithdrawModal({
                   <Label>Fee Priority</Label>
                   <Select
                     value={feeTier}
-                    onChange={(e) => setFeeTier(e.target.value as 'slow' | 'normal' | 'fast')}
+                    onValueChange={(v) => {
+                      setMaxQuote(null);
+                      setFeeTier(v as 'slow' | 'normal' | 'fast');
+                    }}
                   >
-                    <option value="slow">Slow ({fees?.slow_sat_vb ?? 1} sat/vB)</option>
-                    <option value="normal">Normal ({fees?.normal_sat_vb ?? 2} sat/vB)</option>
-                    <option value="fast">Fast ({fees?.fast_sat_vb ?? 5} sat/vB)</option>
+                    <SelectTrigger className="w-full rounded-lg border-[var(--border)] bg-[var(--bg)]">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent position="popper">
+                      <SelectItem value="slow">Slow ({fees?.slow_sat_vb ?? 1} sat/vB)</SelectItem>
+                      <SelectItem value="normal">Normal ({fees?.normal_sat_vb ?? 2} sat/vB)</SelectItem>
+                      <SelectItem value="fast">Fast ({fees?.fast_sat_vb ?? 5} sat/vB)</SelectItem>
+                    </SelectContent>
                   </Select>
                 </div>
               </div>
@@ -498,7 +584,11 @@ export function WithdrawModal({
                 )}
                 <div className="flex items-center justify-between border-t border-[var(--border)] pt-2">
                   <span className="text-[var(--fg-muted)]">Balance after withdraw</span>
-                  {insufficientLive ? (
+                  {belowMinLive ? (
+                    <span className="font-medium text-amber-400">
+                      Min {formatBtcFromSats(minWithdrawSats)} BTC ({formatSats(minWithdrawSats)} sats)
+                    </span>
+                  ) : insufficientLive ? (
                     <span className="font-medium text-red-400">Insufficient confirmed balance</span>
                   ) : (
                     <span
@@ -515,9 +605,17 @@ export function WithdrawModal({
               <Button
                 type="submit"
                 className="w-full"
-                disabled={busy || spendableSats <= 0 || insufficientLive}
+                disabled={busy || spendableSats <= 0 || insufficientLive || belowMinLive}
               >
-                <ArrowUpRight className="h-4 w-4" /> Prepare Unsigned PSBT
+                {hasOnlyPending ? (
+                  <>
+                    <Clock className="h-4 w-4" /> Waiting for 1 Confirmation (~10 min)
+                  </>
+                ) : (
+                  <>
+                    <ArrowUpRight className="h-4 w-4" /> Prepare Unsigned PSBT
+                  </>
+                )}
               </Button>
             </form>
           ) : (
@@ -568,7 +666,7 @@ export function WithdrawModal({
                 )}
               </div>
 
-              {!isUnlocked ? (
+              {!vaultMatchesActive ? (
                 <div className="space-y-2">
                   <Label htmlFor="sign-vault-pass">
                     <span className="inline-flex items-center gap-1">
@@ -609,6 +707,7 @@ export function WithdrawModal({
                   type="button"
                   variant="ghost"
                   onClick={() => {
+                    void cancelPreparedDraft(prepared);
                     setSlideDir('backward');
                     setPrepared(null);
                   }}

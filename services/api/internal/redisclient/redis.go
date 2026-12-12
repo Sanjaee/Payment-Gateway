@@ -27,6 +27,7 @@ type Client struct {
 	rdb        *redis.Client
 	mu         sync.Mutex
 	memBuckets map[string]memRateBucket
+	memNonces  map[string]time.Time
 }
 
 func New(redisURL string) (*Client, error) {
@@ -40,6 +41,7 @@ func New(redisURL string) (*Client, error) {
 	return &Client{
 		rdb:        redis.NewClient(opts),
 		memBuckets: make(map[string]memRateBucket),
+		memNonces:  make(map[string]time.Time),
 	}, nil
 }
 
@@ -85,7 +87,45 @@ func (c *Client) fallbackRateLimit(key string, limit int64, window time.Duration
 	return b.count <= limit, rem
 }
 
-var defaultNilLimiter = &Client{memBuckets: make(map[string]memRateBucket)}
+var defaultNilLimiter = &Client{
+	memBuckets: make(map[string]memRateBucket),
+	memNonces:  make(map[string]time.Time),
+}
+
+func (c *Client) fallbackConsumeOnce(key string, ttl time.Duration) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.memNonces == nil {
+		c.memNonces = make(map[string]time.Time)
+	}
+	now := time.Now()
+	if len(c.memNonces) > 4096 {
+		for k, exp := range c.memNonces {
+			if now.After(exp) {
+				delete(c.memNonces, k)
+			}
+		}
+	}
+	if exp, exists := c.memNonces[key]; exists && !now.After(exp) {
+		return false
+	}
+	c.memNonces[key] = now.Add(ttl)
+	return true
+}
+
+// ConsumeOnce atomically marks a single-use key (such as an auth challenge nonce)
+// as consumed using Redis SET NX with TTL, falling back to an in-memory map if
+// Redis is unavailable (never failing open).
+func (c *Client) ConsumeOnce(ctx context.Context, key string, ttl time.Duration) (bool, error) {
+	if c == nil || c.rdb == nil {
+		return defaultNilLimiter.fallbackConsumeOnce(key, ttl), nil
+	}
+	ok, err := c.rdb.SetNX(ctx, key, "1", ttl).Result()
+	if err != nil {
+		return c.fallbackConsumeOnce(key, ttl), err
+	}
+	return ok, nil
+}
 
 // AllowRateLimit applies a fixed-window atomic rate limit counter in Redis,
 // falling back to an in-memory limiter if Redis is unavailable (never failing open).

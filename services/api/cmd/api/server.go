@@ -25,6 +25,7 @@ import (
 	"btc-gateway/api/internal/withdrawal"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 type Server struct {
@@ -74,13 +75,15 @@ func (s *Server) Router() http.Handler {
 	r.Get("/api/v1/network/status", s.handleNetworkStatus)
 	r.Get("/api/v1/rates", s.handleGetRates)
 
-	// Google OAuth Endpoints
+	// Google OAuth & Non-Custodial Wallet Auth Endpoints
 	r.Group(func(ogr chi.Router) {
 		ogr.Use(s.rateLimitByIP("auth", 20, time.Minute))
 		ogr.Get("/api/v1/auth/config", s.handleAuthConfig)
 		ogr.Get("/api/v1/auth/google/start", s.handleGoogleStart)
 		ogr.Get("/api/v1/auth/google/callback", s.handleGoogleCallback)
 		ogr.Post("/api/v1/auth/google/regtest-login", s.handleGoogleRegtestLogin)
+		ogr.Post("/api/v1/auth/wallet/challenge", s.handleWalletAuthChallenge)
+		ogr.Post("/api/v1/auth/wallet/login", s.handleWalletAuthLogin)
 	})
 
 	// Public White-Label Checkout Endpoints (no auth, zero secret exposure)
@@ -110,6 +113,10 @@ func (s *Server) Router() http.Handler {
 
 		// Non-Custodial Wallet Routes
 		ar.Post("/api/v1/wallets/register", s.handleRegisterWallet)
+		ar.Get("/api/v1/wallets", s.handleListWallets)
+		ar.Post("/api/v1/wallets", s.handleAddWallet)
+		ar.Post("/api/v1/wallets/{id}/activate", s.handleActivateWallet)
+		ar.Delete("/api/v1/wallets/{id}", s.handleDeleteWallet)
 		ar.Get("/api/v1/wallets/me", s.handleGetMyWallet)
 		ar.Post("/api/v1/wallets/addresses/next", s.handleNextReceiveAddress)
 		ar.Get("/api/v1/wallets/addresses", s.handleListWalletAddresses)
@@ -157,7 +164,14 @@ func (s *Server) Router() http.Handler {
 		ar.Get("/api/v1/settings/notifications", s.handleGetNotificationPrefs)
 		ar.Put("/api/v1/settings/notifications", s.handleUpdateNotificationPrefs)
 		ar.Get("/api/v1/audit-logs", s.handleListAuditLogs)
-		ar.Get("/api/v1/admin/platform-fees", s.handleAdminPlatformFees)
+
+		ar.Route("/api/v1/admin", func(adm chi.Router) {
+			adm.Use(s.requireAdmin)
+			adm.Use(s.rateLimitByUser("admin", 60, time.Minute))
+			adm.Get("/platform-fees", s.handleAdminPlatformFees)
+			adm.Get("/users", s.handleAdminListUsers)
+			adm.With(s.rateLimitByUser("admin_mutate", 20, time.Minute)).Patch("/users/{id}/status", s.handleAdminUpdateUserStatus)
+		})
 	})
 
 	// Merchant Gateway Public REST API (/v1/*)
@@ -200,6 +214,35 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 
 		ctx := auth.WithSessionUser(r.Context(), sessUser)
 		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func (s *Server) requireAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store, private")
+		w.Header().Set("Pragma", "no-cache")
+
+		u, ok := auth.SessionUserFromContext(r.Context())
+		if !ok || u.UserID == uuid.Nil || !s.cfg.IsAdminEmail(u.Email) {
+			if ok && u.UserID != uuid.Nil && s.repo != nil {
+				_ = s.repo.InsertAudit(r.Context(), repository.AuditLogInput{
+					UserID:       &u.UserID,
+					MerchantID:   &u.MerchantID,
+					Network:      s.cfg.Network,
+					ActorType:    "user",
+					ActorID:      u.UserID.String(),
+					Action:       "admin.access_denied",
+					ResourceType: "admin_route",
+					ResourceID:   r.URL.Path,
+					IPAddress:    s.clientIPString(r),
+					UserAgent:    r.UserAgent(),
+					Metadata:     map[string]any{"method": r.Method},
+				})
+			}
+			writeError(w, http.StatusForbidden, "forbidden", "Admin privileges required")
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -339,7 +382,9 @@ func (s *Server) clientIPString(r *http.Request) string {
 }
 
 func (s *Server) isHTTPS(r *http.Request) bool {
-	if s.cfg.Network != "regtest" {
+	if s.cfg.Network == "mainnet" ||
+		strings.HasPrefix(strings.ToLower(s.cfg.PublicBaseURL), "https://") ||
+		strings.HasPrefix(strings.ToLower(s.cfg.AllowedOrigin), "https://") {
 		return true
 	}
 	if r.TLS != nil {

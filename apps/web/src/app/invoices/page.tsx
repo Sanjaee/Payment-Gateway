@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useForm } from 'react-hook-form';
+import { Controller, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { ExternalLink, FileText, Palette, Plus, Save } from 'lucide-react';
@@ -21,9 +21,15 @@ import {
   Label,
   Modal,
   QrCodeBox,
-  Select,
   StatusBadge
 } from '@/components/ui/primitives';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue
+} from '@/components/ui/select';
 import { apiRequest } from '@/lib/api/client';
 import type { InvoiceRecord } from '@/lib/api/schemas';
 import { formatBtcFromSats, formatDateTime, formatSats, shortHash } from '@/lib/utils';
@@ -105,6 +111,7 @@ export default function InvoicesPage() {
   }, [brandingData]);
 
   const {
+    control,
     register,
     handleSubmit,
     reset,
@@ -198,16 +205,24 @@ export default function InvoicesPage() {
             </div>
             {activeTab === 'invoices' && (
               <div className="w-44">
-                <Select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-                  <option value="">All Statuses</option>
-                  <option value="pending">Pending</option>
-                  <option value="detected">Detected</option>
-                  <option value="confirming">Confirming</option>
-                  <option value="confirmed">Confirmed</option>
-                  <option value="underpaid">Underpaid</option>
-                  <option value="overpaid">Overpaid</option>
-                  <option value="expired">Expired</option>
-                  <option value="late_payment">Late Payment</option>
+                <Select
+                  value={statusFilter || 'all'}
+                  onValueChange={(v) => setStatusFilter(v === 'all' ? '' : v)}
+                >
+                  <SelectTrigger className="w-full rounded-lg border-[var(--border)] bg-[var(--bg)]">
+                    <SelectValue placeholder="All Statuses" />
+                  </SelectTrigger>
+                  <SelectContent position="popper">
+                    <SelectItem value="all">All Statuses</SelectItem>
+                    <SelectItem value="pending">Pending</SelectItem>
+                    <SelectItem value="detected">Detected</SelectItem>
+                    <SelectItem value="confirming">Confirming</SelectItem>
+                    <SelectItem value="confirmed">Confirmed</SelectItem>
+                    <SelectItem value="underpaid">Underpaid</SelectItem>
+                    <SelectItem value="overpaid">Overpaid</SelectItem>
+                    <SelectItem value="expired">Expired</SelectItem>
+                    <SelectItem value="late_payment">Late Payment</SelectItem>
+                  </SelectContent>
                 </Select>
               </div>
             )}
@@ -239,10 +254,21 @@ export default function InvoicesPage() {
                   </div>
                   <div>
                     <Label>Address Type</Label>
-                    <Select {...register('script_type')}>
-                      <option value="bip84">BIP84 Native SegWit</option>
-                      <option value="bip86">BIP86 Taproot</option>
-                    </Select>
+                    <Controller
+                      control={control}
+                      name="script_type"
+                      render={({ field }) => (
+                        <Select value={field.value} onValueChange={field.onChange}>
+                          <SelectTrigger className="w-full rounded-lg border-[var(--border)] bg-[var(--bg)]">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent position="popper">
+                            <SelectItem value="bip84">BIP84 Native SegWit</SelectItem>
+                            <SelectItem value="bip86">BIP86 Taproot</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      )}
+                    />
                   </div>
                   <div className="sm:col-span-2">
                     <Label>Description</Label>

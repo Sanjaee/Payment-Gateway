@@ -127,24 +127,6 @@ export function Input({
   );
 }
 
-export function Select({
-  className,
-  children,
-  ...props
-}: React.SelectHTMLAttributes<HTMLSelectElement>) {
-  return (
-    <select
-      className={cn(
-        'w-full h-9 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 text-sm text-[var(--fg)] focus:outline-none focus:ring-2 focus:ring-[#F7931A]/50',
-        className
-      )}
-      {...props}
-    >
-      {children}
-    </select>
-  );
-}
-
 export function Textarea({
   className,
   ...props
@@ -205,24 +187,25 @@ export function Badge({
   );
 }
 
-export function StatusBadge({ status }: { status: string }) {
+export function StatusBadge({ status, label }: { status: string; label?: string }) {
   const s = status.toLowerCase();
+  const text = label ?? status.replace('_', ' ');
   if (['confirmed', 'active', 'delivered', 'overpaid'].includes(s)) {
-    return <Badge tone="success">{status.replace('_', ' ')}</Badge>;
+    return <Badge tone="success">{text}</Badge>;
   }
   if (['detected', 'confirming', 'broadcast', 'retrying', 'pending_signature'].includes(s)) {
-    return <Badge tone="info">{status.replace('_', ' ')}</Badge>;
+    return <Badge tone="info">{text}</Badge>;
   }
   if (['pending', 'mempool'].includes(s)) {
-    return <Badge tone="warning">{status.replace('_', ' ')}</Badge>;
+    return <Badge tone="warning">{text}</Badge>;
   }
   if (['underpaid', 'late_payment'].includes(s)) {
-    return <Badge tone="warning">{status.replace('_', ' ')}</Badge>;
+    return <Badge tone="warning">{text}</Badge>;
   }
-  if (['expired', 'failed', 'revoked', 'reorged', 'conflicted', 'cancelled'].includes(s)) {
-    return <Badge tone="danger">{status.replace('_', ' ')}</Badge>;
+  if (['expired', 'failed', 'revoked', 'reorged', 'conflicted', 'cancelled', 'suspended'].includes(s)) {
+    return <Badge tone="danger">{text}</Badge>;
   }
-  return <Badge tone="neutral">{status}</Badge>;
+  return <Badge tone="neutral">{text}</Badge>;
 }
 
 export function Alert({
@@ -313,12 +296,14 @@ export function Modal({
   onClose,
   title,
   maxWidthClass = 'max-w-lg',
+  closeOnOutsideClick = false,
   children
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
   maxWidthClass?: string;
+  closeOnOutsideClick?: boolean;
   children: React.ReactNode;
 }) {
   const [rendered, setRendered] = useState(open);
@@ -340,7 +325,7 @@ export function Modal({
   }, [open, rendered]);
 
   useEffect(() => {
-    if (!rendered || closing) return;
+    if (!rendered || closing || !closeOnOutsideClick) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
@@ -348,14 +333,14 @@ export function Modal({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [rendered, closing, onClose]);
+  }, [rendered, closing, closeOnOutsideClick, onClose]);
 
   if (!rendered) return null;
 
   return (
     <div
       onClick={(e) => {
-        if (e.target === e.currentTarget) {
+        if (closeOnOutsideClick && e.target === e.currentTarget) {
           onClose();
         }
       }}

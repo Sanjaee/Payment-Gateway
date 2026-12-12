@@ -241,7 +241,7 @@ func (r *Repository) EnqueueTestWebhookEvent(ctx context.Context, merchantID, en
 		"network":    network,
 		"created_at": time.Now().UTC().Format(time.RFC3339),
 		"data": map[string]any{
-			"message": "BTC Gateway webhook verification ping",
+			"message": "Zacrypt webhook verification ping",
 			"network": network,
 		},
 	}

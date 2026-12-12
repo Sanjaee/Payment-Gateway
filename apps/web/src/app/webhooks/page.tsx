@@ -19,6 +19,7 @@ import {
   Modal,
   StatusBadge
 } from '@/components/ui/primitives';
+import { Checkbox } from '@/components/ui/checkbox';
 import { apiRequest } from '@/lib/api/client';
 import { formatDateTime } from '@/lib/utils';
 
@@ -126,7 +127,7 @@ export default function WebhooksPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Webhooks</h1>
           <p className="text-xs text-[var(--fg-muted)]">
-            HMAC-SHA256 signed event notifications (`X-BTCGateway-Signature: t=...,v1=...`) with exponential backoff retries.
+            HMAC-SHA256 signed event notifications (`X-Zacrypt-Signature: t=...,v1=...`) with exponential backoff retries.
           </p>
         </div>
 
@@ -166,10 +167,9 @@ export default function WebhooksPage() {
                     key={ev}
                     className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-xs cursor-pointer"
                   >
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={events.includes(ev)}
-                      onChange={() =>
+                      onCheckedChange={() =>
                         setEvents((prev) =>
                           prev.includes(ev) ? prev.filter((x) => x !== ev) : [...prev, ev]
                         )
@@ -288,7 +288,7 @@ export default function WebhooksPage() {
           {secretModal && (
             <div className="space-y-4 text-xs">
               <Alert tone="warning" title="Store Signing Secret Securely">
-                Use this secret to verify `X-BTCGateway-Signature` HMAC-SHA256 headers on incoming webhooks.
+                Use this secret to verify `X-Zacrypt-Signature` HMAC-SHA256 headers on incoming webhooks.
               </Alert>
               <div className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3">
                 <span className="font-mono break-all text-[#F7931A]">{secretModal}</span>

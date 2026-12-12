@@ -30,6 +30,13 @@ func (s *Server) handleAdminPlatformFees(w http.ResponseWriter, r *http.Request)
 	}
 
 	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
+	switch statusFilter {
+	case "", "pending_signature", "broadcast", "confirming", "confirmed", "cancelled", "failed":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_status", "Invalid status filter")
+		return
+	}
+
 	summary, records, err := s.repo.GetPlatformFeeReport(r.Context(), s.cfg.Network, statusFilter, 250)
 	if err != nil {
 		s.writeInternalError(w, r, "platform_fees_error", err)
@@ -40,6 +47,21 @@ func (s *Server) handleAdminPlatformFees(w http.ResponseWriter, r *http.Request)
 	}
 
 	if strings.EqualFold(r.URL.Query().Get("format"), "csv") {
+		if s.repo != nil {
+			_ = s.repo.InsertAudit(r.Context(), repository.AuditLogInput{
+				UserID:       &u.UserID,
+				MerchantID:   &u.MerchantID,
+				Network:      s.cfg.Network,
+				ActorType:    "user",
+				ActorID:      u.UserID.String(),
+				Action:       "admin.platform_fees.exported",
+				ResourceType: "platform_fee_report",
+				ResourceID:   s.cfg.Network,
+				IPAddress:    s.clientIPString(r),
+				UserAgent:    r.UserAgent(),
+				Metadata:     map[string]any{"status_filter": statusFilter, "row_count": len(records)},
+			})
+		}
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition", `attachment; filename="platform-fees.csv"`)
 		cw := csv.NewWriter(w)

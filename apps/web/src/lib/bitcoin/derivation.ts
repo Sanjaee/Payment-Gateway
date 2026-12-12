@@ -1,4 +1,6 @@
 import { HDKey } from '@scure/bip32';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { hex } from '@scure/base';
 import {
   type AddressChain,
   type AddressPurpose,
@@ -128,6 +130,25 @@ export function derivePrivateLeafFromSeed(
       fingerprintHex: formatFingerprintHex(root.fingerprint),
       path
     };
+  } finally {
+    child.wipePrivateData();
+    root.wipePrivateData();
+  }
+}
+
+export function signWalletAuthChallenge(
+  seed: Uint8Array,
+  network: BitcoinNetwork,
+  message: string
+): string {
+  const config = getNetworkConfig(network);
+  const root = HDKey.fromMasterSeed(seed, config.bip32Versions);
+  const path = getAddressPath('bip84', network, 'external', 0, 0);
+  const child = root.derive(path);
+  try {
+    const digest = sha256(new TextEncoder().encode(message));
+    const sig = child.sign(digest);
+    return hex.encode(sig);
   } finally {
     child.wipePrivateData();
     root.wipePrivateData();

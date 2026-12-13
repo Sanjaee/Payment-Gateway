@@ -136,10 +136,11 @@ export default function LoginPage() {
       <div className="flex-1 flex items-center justify-center px-4 py-12">
       <div className="w-full max-w-md space-y-6">
         <div className="text-center space-y-2">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#F7931A] text-slate-950 font-bold text-xl shadow-lg">
-            ₿
-          </div>
-          <h1 className="text-2xl font-bold tracking-tight">Zacrypt</h1>
+          <img
+            src="/logo.png"
+            alt="Zacrypt"
+            className="mx-auto h-12 w-12 rounded-full object-contain shadow-lg"
+          />
           <p className="text-sm text-[var(--fg-muted)]">
             Non-custodial white-label Bitcoin payment infrastructure
           </p>

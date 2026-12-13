@@ -145,14 +145,12 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
 
   const sidebarContent = (
     <div className="flex h-full flex-col">
-      <div className="flex items-center gap-2.5 px-5 py-5 border-b border-[var(--border)]">
-        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#F7931A] text-slate-950 font-bold text-sm">
-          ₿
-        </div>
-        <div>
-          <div className="text-sm font-semibold tracking-tight text-[var(--fg)]">Zacrypt</div>
-          <div className="text-[11px] text-[var(--fg-muted)]">Non-Custodial Infra</div>
-        </div>
+      <div className="flex items-center px-5 py-4 border-b border-[var(--border)]">
+        <img
+          src="/logo.png"
+          alt="Zacrypt"
+          className="h-9 w-9 rounded-full object-contain"
+        />
       </div>
 
       <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">

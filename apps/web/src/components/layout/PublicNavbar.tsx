@@ -231,14 +231,13 @@ export function PublicNavbar() {
         <div className="flex items-center gap-6">
           <Link
             href="/"
-            className="flex items-center gap-2 font-bold tracking-tight text-[var(--fg)]"
+            className="flex items-center"
           >
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#F7931A] text-xs font-bold text-slate-950 shadow-xs">
-              ₿
-            </span>
-            <span>
-              Za<span className="text-[#F7931A]">crypt</span>
-            </span>
+            <img
+              src="/logo.png"
+              alt="Zacrypt"
+              className="h-8 w-8 rounded-full object-contain"
+            />
           </Link>
 
           <nav className="hidden md:flex items-center gap-1">
@@ -454,13 +453,12 @@ export function PublicFooter() {
   return (
     <footer className="border-t border-[var(--border)] bg-[var(--surface-muted)]/30 py-8">
       <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-4 sm:flex-row">
-        <Link href="/" className="flex items-center gap-2 font-bold tracking-tight text-[var(--fg)]">
-          <span className="flex h-6 w-6 items-center justify-center rounded-md bg-[#F7931A] text-[11px] font-bold text-slate-950">
-            ₿
-          </span>
-          <span>
-            Za<span className="text-[#F7931A]">crypt</span>
-          </span>
+        <Link href="/" className="flex items-center">
+          <img
+            src="/logo.png"
+            alt="Zacrypt"
+            className="h-7 w-7 rounded-full object-contain"
+          />
         </Link>
 
         <div className="flex flex-wrap items-center justify-center gap-5 text-xs text-[var(--fg-muted)]">

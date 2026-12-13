@@ -9,7 +9,15 @@ const mono = JetBrains_Mono({ subsets: ['latin'], variable: '--font-jetbrains-mo
 export const metadata: Metadata = {
   title: 'Zacrypt — Non-Custodial Bitcoin Payment Infrastructure',
   description:
-    'White-label non-custodial Bitcoin payment gateway with BIP84/BIP86 Phantom compatibility, PSBT withdrawals, real-time ZMQ tracking, and verifiable webhooks.'
+    'White-label non-custodial Bitcoin payment gateway with BIP84/BIP86 Phantom compatibility, PSBT withdrawals, real-time ZMQ tracking, and verifiable webhooks.',
+  icons: {
+    icon: '/logo.png',
+    shortcut: '/logo.png',
+    apple: '/logo.png'
+  },
+  openGraph: {
+    images: ['/logo.png']
+  }
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

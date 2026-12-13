@@ -178,7 +178,7 @@ export default function DashboardPage() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {data?.network === 'signet' && <SignetNodeStatusCard />}
+            {(data?.network === 'signet' || data?.network === 'mainnet') && <SignetNodeStatusCard />}
             {data?.network === 'regtest' && (
               <Button type="button" variant="outline" size="sm" onClick={handleMineBlock} disabled={mining}>
                 <Hammer className="h-3.5 w-3.5" /> {mining ? 'Mining...' : 'Mine 1 Regtest Block'}

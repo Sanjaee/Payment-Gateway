@@ -112,6 +112,10 @@ type BlockchainInfo struct {
 	BestBlockHash        string  `json:"bestblockhash"`
 	VerificationProgress float64 `json:"verificationprogress"`
 	InitialBlockDownload bool    `json:"initialblockdownload"`
+	Pruned               bool    `json:"pruned"`
+	PruneHeight          int     `json:"pruneheight"`
+	SizeOnDisk           int64   `json:"size_on_disk"`
+	MedianTime           int64   `json:"mediantime"`
 }
 
 func (c *RPCClient) GetBlockchainInfo(ctx context.Context) (BlockchainInfo, error) {
@@ -120,6 +124,40 @@ func (c *RPCClient) GetBlockchainInfo(ctx context.Context) (BlockchainInfo, erro
 		return BlockchainInfo{}, err
 	}
 	var out BlockchainInfo
+	return out, json.Unmarshal(raw, &out)
+}
+
+type NetworkInfo struct {
+	Version        int    `json:"version"`
+	Subversion     string `json:"subversion"`
+	Connections    int    `json:"connections"`
+	ConnectionsIn  int    `json:"connections_in"`
+	ConnectionsOut int    `json:"connections_out"`
+}
+
+func (c *RPCClient) GetNetworkInfo(ctx context.Context) (NetworkInfo, error) {
+	raw, err := c.Call(ctx, "", "getnetworkinfo")
+	if err != nil {
+		return NetworkInfo{}, err
+	}
+	var out NetworkInfo
+	return out, json.Unmarshal(raw, &out)
+}
+
+type MempoolInfo struct {
+	Loaded     bool  `json:"loaded"`
+	Size       int   `json:"size"`
+	Bytes      int64 `json:"bytes"`
+	Usage      int64 `json:"usage"`
+	MaxMempool int64 `json:"maxmempool"`
+}
+
+func (c *RPCClient) GetMempoolInfo(ctx context.Context) (MempoolInfo, error) {
+	raw, err := c.Call(ctx, "", "getmempoolinfo")
+	if err != nil {
+		return MempoolInfo{}, err
+	}
+	var out MempoolInfo
 	return out, json.Unmarshal(raw, &out)
 }
 

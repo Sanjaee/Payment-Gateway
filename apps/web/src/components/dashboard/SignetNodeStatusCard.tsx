@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { apiRequest } from '@/lib/api/client';
 
@@ -53,17 +54,14 @@ export function SignetNodeStatusCard() {
         ? 'border-[#F7931A]/30 bg-[#F7931A]/10 text-[#F7931A]'
         : 'border-sky-500/30 bg-sky-500/10 text-sky-300';
 
-  const explorerHref = isMainnet ? 'https://mempool.space' : 'https://mempool.space/signet';
   const networkLabel = isMainnet ? 'Mainnet' : 'Signet';
   const indexedText =
     data.indexed_height >= 0 ? `#${data.indexed_height.toLocaleString('en-US')}` : 'Waiting';
-  const tooltip = `${networkLabel} Node: ${blocks.toLocaleString('en-US')} / ${headers.toLocaleString('en-US')} blocks (${pctLabel} synced, ${leftLabel} / ${remaining.toLocaleString('en-US')} blocks left) • Indexed: ${indexedText}`;
+  const tooltip = `${networkLabel} Node: ${blocks.toLocaleString('en-US')} / ${headers.toLocaleString('en-US')} blocks (${pctLabel} synced, ${leftLabel} / ${remaining.toLocaleString('en-US')} blocks left) • Indexed: ${indexedText} • Click for details`;
 
   return (
-    <a
-      href={explorerHref}
-      target="_blank"
-      rel="noopener noreferrer"
+    <Link
+      href="/node"
       title={tooltip}
       className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium tabular-nums transition-opacity hover:opacity-85 ${toneClass}`}
     >
@@ -79,6 +77,6 @@ export function SignetNodeStatusCard() {
           Node {pctLabel} · {blocks.toLocaleString('en-US')}/{headers.toLocaleString('en-US')} (-{leftLabel})
         </span>
       )}
-    </a>
+    </Link>
   );
 }

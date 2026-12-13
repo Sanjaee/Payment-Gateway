@@ -449,6 +449,14 @@ func (s *Scanner) runZmqRawTxLoop(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		if s.inIBD.Load() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Second):
+				continue
+			}
+		}
 		sub := zmq4.NewSub(ctx)
 		if err := sub.Dial(s.zmqRawTxAddr); err != nil {
 			_ = sub.Close()
@@ -466,6 +474,10 @@ func (s *Scanner) runZmqRawTxLoop(ctx context.Context) {
 		s.logger.Info("zmq_subscribed_rawtx", slog.String("addr", s.zmqRawTxAddr))
 
 		for {
+			if s.inIBD.Load() {
+				_ = sub.Close()
+				break
+			}
 			msg, err := sub.Recv()
 			if err != nil {
 				_ = sub.Close()
@@ -490,6 +502,14 @@ func (s *Scanner) runZmqHashBlockLoop(ctx context.Context, trigger chan<- struct
 		if ctx.Err() != nil {
 			return
 		}
+		if s.inIBD.Load() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Second):
+				continue
+			}
+		}
 		sub := zmq4.NewSub(ctx)
 		if err := sub.Dial(s.zmqHashBlockAddr); err != nil {
 			_ = sub.Close()
@@ -507,6 +527,10 @@ func (s *Scanner) runZmqHashBlockLoop(ctx context.Context, trigger chan<- struct
 		s.logger.Info("zmq_subscribed_hashblock", slog.String("addr", s.zmqHashBlockAddr))
 
 		for {
+			if s.inIBD.Load() {
+				_ = sub.Close()
+				break
+			}
 			_, err := sub.Recv()
 			if err != nil {
 				_ = sub.Close()

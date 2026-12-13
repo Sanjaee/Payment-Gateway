@@ -51,23 +51,56 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleNetworkStatus(w http.ResponseWriter, r *http.Request) {
+	s.netStatusMu.Lock()
+	if s.netStatusCached != nil && time.Since(s.netStatusCachedAt) < 3*time.Second {
+		cached := s.netStatusCached
+		s.netStatusMu.Unlock()
+		writeJSON(w, http.StatusOK, cached)
+		return
+	}
+	s.netStatusMu.Unlock()
+
 	info, rpcErr := s.rpc.GetBlockchainInfo(r.Context())
-	cp, cpErr := s.repo.GetCheckpoint(r.Context(), s.cfg.Network)
 	rpcConnected := rpcErr == nil
+	netInfo, _ := s.rpc.GetNetworkInfo(r.Context())
+	mempoolInfo, _ := s.rpc.GetMempoolInfo(r.Context())
+	cp, cpErr := s.repo.GetCheckpoint(r.Context(), s.cfg.Network)
 	indexedHeight := -1
 	if cpErr == nil {
 		indexedHeight = cp.LastHeight
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"network":               s.cfg.Network,
-		"bitcoin_rpc_connected": rpcConnected,
-		"node_chain":            info.Chain,
-		"node_blocks":           info.Blocks,
-		"node_headers":          info.Headers,
+	payload := map[string]any{
+		"network":                s.cfg.Network,
+		"bitcoin_rpc_connected":  rpcConnected,
+		"node_chain":             info.Chain,
+		"node_blocks":            info.Blocks,
+		"node_headers":           info.Headers,
+		"best_block_hash":        info.BestBlockHash,
+		"verification_progress":  info.VerificationProgress,
 		"initial_block_download": info.InitialBlockDownload,
-		"indexed_height":        indexedHeight,
-		"is_mainnet_enabled":    s.cfg.MainnetEnabled,
-	})
+		"pruned":                 info.Pruned,
+		"prune_height":           info.PruneHeight,
+		"size_on_disk_bytes":     info.SizeOnDisk,
+		"median_time":            info.MedianTime,
+		"peers_total":            netInfo.Connections,
+		"peers_in":               netInfo.ConnectionsIn,
+		"peers_out":              netInfo.ConnectionsOut,
+		"subversion":             netInfo.Subversion,
+		"mempool_txs":            mempoolInfo.Size,
+		"mempool_bytes":          mempoolInfo.Bytes,
+		"mempool_usage_bytes":    mempoolInfo.Usage,
+		"mempool_max_bytes":      mempoolInfo.MaxMempool,
+		"indexed_height":         indexedHeight,
+		"is_mainnet_enabled":     s.cfg.MainnetEnabled,
+		"updated_at":             time.Now().UTC().Format(time.RFC3339),
+	}
+
+	s.netStatusMu.Lock()
+	s.netStatusCached = payload
+	s.netStatusCachedAt = time.Now()
+	s.netStatusMu.Unlock()
+
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleGetRates(w http.ResponseWriter, r *http.Request) {

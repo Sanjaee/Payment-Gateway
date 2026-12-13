@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"btc-gateway/api/internal/auth"
@@ -36,8 +37,11 @@ type Server struct {
 	ratesSvc    *rates.Service
 	invoiceSvc  *invoice.Service
 	withdrawSvc *withdrawal.Service
-	hub         *websocket.Hub
-	logger      *slog.Logger
+	hub               *websocket.Hub
+	logger            *slog.Logger
+	netStatusMu       sync.Mutex
+	netStatusCachedAt time.Time
+	netStatusCached   map[string]any
 }
 
 func NewServer(

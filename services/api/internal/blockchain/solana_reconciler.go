@@ -147,12 +147,24 @@ func (r *SolanaReconciler) Reconcile(ctx context.Context, reason string) error {
 	if err != nil {
 		return err
 	}
-	addrs := make([]string, 0, len(invoices))
-	seenAddr := make(map[string]struct{}, len(invoices))
+	wallets, wErr := r.repo.ListAllActiveSolanaWallets(ctx, r.cfg.Network, r.cfg.MaxInvoices)
+	if wErr != nil {
+		r.logger.Warn("solana_list_active_wallets_error", slog.String("error", wErr.Error()))
+	}
+	addrs := make([]string, 0, len(invoices)+len(wallets))
+	seenAddr := make(map[string]struct{}, len(invoices)+len(wallets))
 	for _, inv := range invoices {
 		if _, ok := seenAddr[inv.ReceivingAddress]; !ok {
 			seenAddr[inv.ReceivingAddress] = struct{}{}
 			addrs = append(addrs, inv.ReceivingAddress)
+		}
+	}
+	for _, w := range wallets {
+		if w.PublicAddress != "" {
+			if _, ok := seenAddr[w.PublicAddress]; !ok {
+				seenAddr[w.PublicAddress] = struct{}{}
+				addrs = append(addrs, w.PublicAddress)
+			}
 		}
 	}
 	if r.wsMonitor != nil && len(addrs) > 0 {
@@ -163,6 +175,116 @@ func (r *SolanaReconciler) Reconcile(ctx context.Context, reason string) error {
 	var maxSlot uint64 = snap.VerifiedSlot
 	var lastSig string
 	hadGap := false
+
+	// Monitor direct wallet SOL (and trusted USDC SPL) balance deltas for realtime UI updates & toasts.
+	trustedMint, trustedDec, hasUSDC := solana.TrustedUSDCMint(r.cfg.Network)
+	for _, w := range wallets {
+		if ctx.Err() != nil {
+			break
+		}
+		bCtx, bCancel := context.WithTimeout(ctx, 8*time.Second)
+		lamports, bErr := r.manager.GetBalance(bCtx, w.PublicAddress, solana.CommitmentConfirmed)
+		bCancel()
+		if bErr != nil {
+			r.logger.Warn("solana_wallet_balance_poll_error", slog.String("address", w.PublicAddress), slog.String("error", bErr.Error()))
+			hadGap = true
+		} else {
+			r.recordAndNotifyWalletBalance(ctx, w, "SOL", "", 9, lamports)
+		}
+
+		if hasUSDC && ctx.Err() == nil {
+			tCtx, tCancel := context.WithTimeout(ctx, 8*time.Second)
+			accounts, tErr := r.manager.GetTokenAccountsByOwner(tCtx, w.PublicAddress, trustedMint, solana.CommitmentConfirmed)
+			tCancel()
+			if tErr == nil {
+				var totalUSDC int64
+				for _, acc := range accounts {
+					totalUSDC += acc.AmountUnits
+				}
+				r.recordAndNotifyWalletBalance(ctx, w, "USDC", trustedMint, trustedDec, totalUSDC)
+			}
+		}
+
+		// Sync recent confirmed/finalized wallet transactions (deposits & withdrawals) using cursor.
+		if ctx.Err() == nil {
+			sCtx, sCancel := context.WithTimeout(ctx, 10*time.Second)
+			sigs, provName, sErr := r.manager.GetSignaturesForAddress(sCtx, w.PublicAddress, 15, "", w.LastSignature)
+			sCancel()
+			if sErr != nil {
+				hadGap = true
+				continue
+			}
+			var newestSig string
+			var maxWalletSlot uint64
+			parseFailed := false
+			for _, si := range sigs {
+				if si.Err != nil {
+					continue
+				}
+				commitment := string(si.ConfirmationStatus)
+				if commitment == "" {
+					commitment = string(solana.CommitmentConfirmed)
+				}
+				if commitment != "confirmed" && commitment != "finalized" {
+					continue
+				}
+				if newestSig == "" {
+					newestSig = si.Signature
+				}
+				if si.Slot > maxWalletSlot {
+					maxWalletSlot = si.Slot
+				}
+				if si.Slot > maxSlot {
+					maxSlot = si.Slot
+				}
+				if lastSig == "" {
+					lastSig = si.Signature
+				}
+				tCtx, tCancel := context.WithTimeout(ctx, 10*time.Second)
+				parsed, pProv, tErr := r.manager.GetParsedTransaction(tCtx, si.Signature, si.ConfirmationStatus)
+				tCancel()
+				if tErr != nil || parsed == nil {
+					hadGap = true
+					parseFailed = true
+					continue
+				}
+				if pProv != "" {
+					provName = pProv
+				}
+				transfers := solana.ExtractWalletTransfers(parsed, w.PublicAddress, trustedMint, trustedDec)
+				for _, tr := range transfers {
+					bt := time.Now().UTC()
+					if tr.BlockTime > 0 {
+						bt = time.Unix(tr.BlockTime, 0).UTC()
+					} else if si.BlockTime != nil && *si.BlockTime > 0 {
+						bt = time.Unix(*si.BlockTime, 0).UTC()
+					}
+					_ = r.repo.UpsertSolanaWalletTransaction(ctx, repository.SolanaWalletTxInput{
+						MerchantID:          w.MerchantID,
+						WalletID:            w.ID,
+						Network:             r.cfg.Network,
+						TxID:                tr.Signature,
+						Asset:               tr.Asset,
+						TokenMint:           tr.TokenMint,
+						Decimals:            tr.Decimals,
+						Direction:           tr.Direction,
+						AmountUnits:         tr.AmountUnits,
+						AmountDisplay:       solana.FormatBaseUnits(tr.AmountUnits, tr.Decimals),
+						Address:             tr.Address,
+						CounterpartyAddress: tr.Counterparty,
+						Status:              commitment,
+						Slot:                tr.Slot,
+						FeeLamports:         tr.FeeLamports,
+						ProviderName:        provName,
+						BlockTime:           bt,
+					})
+				}
+			}
+			if newestSig != "" && newestSig != w.LastSignature && !parseFailed {
+				_ = r.repo.UpdateSolanaWalletCursor(ctx, w.ID, maxWalletSlot, newestSig)
+			}
+		}
+	}
 
 	// Check each active Solana invoice against verified on-chain signatures & parsed tx data.
 	for _, inv := range invoices {
@@ -245,4 +367,45 @@ func (r *SolanaReconciler) Reconcile(ctx context.Context, reason string) error {
 
 	_ = r.repo.UpdateChainCheckpoint(ctx, "solana", r.cfg.Network, int64(maxSlot), lastSig, r.manager.ActiveProviderName(), hadGap)
 	return nil
+}
+
+func (r *SolanaReconciler) recordAndNotifyWalletBalance(
+	ctx context.Context,
+	w repository.SolanaWalletRecord,
+	asset string,
+	mint string,
+	decimals int,
+	units int64,
+) {
+	existed, prevUnits, err := r.repo.UpsertSolanaTokenBalance(ctx, w.MerchantID, w.ID, r.cfg.Network, asset, mint, decimals, units)
+	if err != nil || !existed || units == prevUnits {
+		return
+	}
+	delta := units - prevUnits
+	direction := "incoming"
+	absDelta := delta
+	if delta < 0 {
+		direction = "outgoing"
+		absDelta = -delta
+	}
+	payload := map[string]any{
+		"event":       "wallet.solana.balance_changed",
+		"chain":       "solana",
+		"network":     r.cfg.Network,
+		"merchant_id": w.MerchantID.String(),
+		"timestamp":   time.Now().UTC().Format(time.RFC3339),
+		"data": map[string]any{
+			"asset":           asset,
+			"direction":       direction,
+			"delta_units":     absDelta,
+			"amount_display":  solana.FormatBaseUnits(absDelta, decimals),
+			"new_units":       units,
+			"balance_display": solana.FormatBaseUnits(units, decimals),
+			"address":         w.PublicAddress,
+		},
+	}
+	if w.WalletID != nil {
+		payload["wallet_id"] = w.WalletID.String()
+	}
+	_ = r.repo.NotifyEvent(ctx, payload)
 }

@@ -2,6 +2,7 @@
 
 export interface GatewayWsEvent {
   event: string;
+  chain?: string;
   network: string;
   merchant_id?: string;
   wallet_id?: string;

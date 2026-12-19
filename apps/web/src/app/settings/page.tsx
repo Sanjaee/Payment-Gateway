@@ -35,8 +35,15 @@ export default function SettingsPage() {
       apiRequest<{
         network: string;
         bitcoin_rpc_connected: boolean;
+        active_provider?: string;
         node_blocks: number;
         indexed_height: number;
+        solana?: {
+          network: string;
+          active_provider?: string;
+          healthy_count: number;
+          verified_slot: number;
+        } | null;
       }>('/api/v1/network/status')
   });
   const { data: prefsData } = useQuery({
@@ -74,7 +81,7 @@ export default function SettingsPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Settings</h1>
           <p className="text-xs text-[var(--fg-muted)]">
-            Google account profile, notification preferences, and Bitcoin Core node isolation status.
+            Google account profile, notification preferences, and multi-chain (Bitcoin &amp; Solana) provider status.
           </p>
         </div>
 
@@ -102,26 +109,50 @@ export default function SettingsPage() {
 
           <Card>
             <CardHeader>
-              <CardTitle>Bitcoin Network Isolation</CardTitle>
-              <CardDescription>Dedicated Regtest / Signet / Mainnet runtime isolation</CardDescription>
+              <CardTitle>Multi-Chain Network Status</CardTitle>
+              <CardDescription>Live Bitcoin &amp; Solana multi-provider connectivity</CardDescription>
             </CardHeader>
-            <CardContent className="space-y-2 text-xs">
+            <CardContent className="space-y-2.5 text-xs">
               <div className="flex justify-between">
-                <span className="text-[var(--fg-muted)]">Active Environment</span>
+                <span className="text-[var(--fg-muted)]">Bitcoin Environment</span>
                 <Badge tone="bitcoin">{netStatus?.network.toUpperCase() ?? me?.network.toUpperCase()}</Badge>
               </div>
               <div className="flex justify-between">
-                <span className="text-[var(--fg-muted)]">Bitcoin Core RPC</span>
+                <span className="text-[var(--fg-muted)]">Bitcoin Provider</span>
                 <Badge tone={netStatus?.bitcoin_rpc_connected ? 'success' : 'danger'}>
-                  {netStatus?.bitcoin_rpc_connected ? 'Connected' : 'Disconnected'}
+                  {netStatus?.bitcoin_rpc_connected
+                    ? `Connected (${netStatus.active_provider || 'multi'})`
+                    : 'Degraded'}
                 </Badge>
               </div>
               <div className="flex justify-between">
-                <span className="text-[var(--fg-muted)]">Node / Indexed Block Height</span>
+                <span className="text-[var(--fg-muted)]">Verified Block / Indexed</span>
                 <span className="font-medium tabular-nums">
                   {netStatus?.node_blocks ?? 0} / {netStatus?.indexed_height ?? 0}
                 </span>
               </div>
+              {netStatus?.solana && (
+                <>
+                  <div className="border-t border-[var(--border)] pt-2.5 flex justify-between">
+                    <span className="text-[var(--fg-muted)]">Solana Cluster</span>
+                    <Badge tone="info">{netStatus.solana.network.toUpperCase()}</Badge>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[var(--fg-muted)]">Solana Provider</span>
+                    <Badge tone={netStatus.solana.healthy_count > 0 ? 'success' : 'danger'}>
+                      {netStatus.solana.healthy_count > 0
+                        ? `Connected (${netStatus.solana.active_provider || 'multi'})`
+                        : 'Degraded'}
+                    </Badge>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[var(--fg-muted)]">Verified Slot</span>
+                    <span className="font-medium tabular-nums">
+                      {netStatus.solana.verified_slot ?? 0}
+                    </span>
+                  </div>
+                </>
+              )}
             </CardContent>
           </Card>
         </div>

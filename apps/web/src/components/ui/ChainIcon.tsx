@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useId } from 'react';
 import { cn } from '@/lib/utils';
 
 export function ChainIcon({
@@ -12,6 +12,7 @@ export function ChainIcon({
   size?: 'sm' | 'md' | 'lg';
   className?: string;
 }) {
+  const gradId = `zacrypt-sol-grad-${useId().replace(/:/g, '')}`;
   const sizes = {
     sm: 'h-4 w-4',
     md: 'h-6 w-6',
@@ -46,14 +47,14 @@ export function ChainIcon({
     >
       <svg viewBox="0 0 24 24" className="h-[58%] w-[58%]" fill="none" aria-hidden="true">
         <defs>
-          <linearGradient id="zacrypt-sol-grad" x1="3" y1="20" x2="21" y2="4" gradientUnits="userSpaceOnUse">
+          <linearGradient id={gradId} x1="3" y1="20" x2="21" y2="4" gradientUnits="userSpaceOnUse">
             <stop offset="0%" stopColor="#9945FF" />
             <stop offset="100%" stopColor="#14F195" />
           </linearGradient>
         </defs>
         <path
           d="M5.2 16.5h11.3c.3 0 .5.1.7.3l1.6 1.6c.4.4.1 1.1-.5 1.1H7c-.3 0-.5-.1-.7-.3l-1.6-1.6c-.4-.4-.1-1.1.5-1.1ZM5.2 4.5h11.3c.3 0 .5.1.7.3l1.6 1.6c.4.4.1 1.1-.5 1.1H7c-.3 0-.5-.1-.7-.3L4.7 5.6c-.4-.4-.1-1.1.5-1.1Zm13.6 6H7.5c-.3 0-.5.1-.7.3l-1.6 1.6c-.4.4-.1 1.1.5 1.1H17c.3 0 .5-.1.7-.3l1.6-1.6c.4-.4.1-1.1-.5-1.1Z"
-          fill="url(#zacrypt-sol-grad)"
+          fill={`url(#${gradId})`}
         />
       </svg>
     </span>

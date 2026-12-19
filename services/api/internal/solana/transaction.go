@@ -171,6 +171,190 @@ func VerifyIncomingSOLTransfer(tx *ParsedTransaction, expectedRecipient string) 
 	}, nil
 }
 
+// WalletTransferSummary describes a verified incoming or outgoing SOL/SPL balance transfer
+// observed for a specific watch-only Solana wallet address.
+type WalletTransferSummary struct {
+	Signature    string
+	Asset        string
+	TokenMint    string
+	Direction    string // "incoming" | "outgoing"
+	Address      string
+	Counterparty string
+	AmountUnits  int64
+	Decimals     int
+	Slot         uint64
+	FeeLamports  uint64
+	BlockTime    int64
+}
+
+// ExtractWalletTransfers extracts net incoming or outgoing native SOL and trusted USDC SPL
+// transfers affecting walletAddr from a parsed Solana transaction.
+func ExtractWalletTransfers(tx *ParsedTransaction, walletAddr, usdcMint string, usdcDecimals int) []WalletTransferSummary {
+	if tx == nil || tx.Meta == nil || tx.Meta.Err != nil || walletAddr == "" {
+		return nil
+	}
+	sig := ""
+	if len(tx.Transaction.Signatures) > 0 {
+		sig = tx.Transaction.Signatures[0]
+	}
+	if sig == "" {
+		return nil
+	}
+	bt := int64(0)
+	if tx.BlockTime != nil {
+		bt = *tx.BlockTime
+	}
+
+	var out []WalletTransferSummary
+
+	// Collect top-level + inner instructions once for SystemProgram transfer inspection.
+	allIx := make([]ParsedInstruction, 0, len(tx.Transaction.Message.Instructions))
+	allIx = append(allIx, tx.Transaction.Message.Instructions...)
+	for _, inner := range tx.Meta.InnerInstructions {
+		allIx = append(allIx, inner.Instructions...)
+	}
+
+	var inSource, outDest string
+	var outInstrLamports int64
+	for _, ix := range allIx {
+		if ix.ProgramID != SystemProgramID && ix.Program != "system" {
+			continue
+		}
+		var p struct {
+			Type string `json:"type"`
+			Info struct {
+				Source      string `json:"source"`
+				Destination string `json:"destination"`
+				Lamports    uint64 `json:"lamports"`
+			} `json:"info"`
+		}
+		if json.Unmarshal(ix.Parsed, &p) != nil || p.Type != "transfer" {
+			continue
+		}
+		if p.Info.Destination == walletAddr && inSource == "" && p.Info.Source != "" {
+			inSource = p.Info.Source
+		}
+		if p.Info.Source == walletAddr {
+			outInstrLamports += int64(p.Info.Lamports)
+			if outDest == "" && p.Info.Destination != "" {
+				outDest = p.Info.Destination
+			}
+		}
+	}
+
+	// Trusted USDC SPL balance delta (computed before SOL fee-only decision).
+	var hasUSDCTransfer bool
+	if usdcMint != "" {
+		var preSum, postSum int64
+		for _, tb := range tx.Meta.PreTokenBalances {
+			if tb.Owner == walletAddr && tb.Mint == usdcMint {
+				if u, err := ParseUintAmount(tb.UITokenAmount.Amount); err == nil {
+					preSum += u
+				}
+			}
+		}
+		for _, tb := range tx.Meta.PostTokenBalances {
+			if tb.Owner == walletAddr && tb.Mint == usdcMint {
+				if u, err := ParseUintAmount(tb.UITokenAmount.Amount); err == nil {
+					postSum += u
+				}
+			}
+		}
+		usdcDelta := postSum - preSum
+		if usdcDelta != 0 {
+			hasUSDCTransfer = true
+			dir := "incoming"
+			amt := usdcDelta
+			addr := walletAddr
+			cp := ""
+			if usdcDelta < 0 {
+				dir = "outgoing"
+				amt = -usdcDelta
+				cp = walletAddr
+			}
+			out = append(out, WalletTransferSummary{
+				Signature:    sig,
+				Asset:        "USDC",
+				TokenMint:    usdcMint,
+				Direction:    dir,
+				Address:      addr,
+				Counterparty: cp,
+				AmountUnits:  amt,
+				Decimals:     usdcDecimals,
+				Slot:         tx.Slot,
+				FeeLamports:  tx.Meta.Fee,
+				BlockTime:    bt,
+			})
+		}
+	}
+
+	// Native SOL balance delta.
+	var solDelta int64
+	foundAcct := false
+	for i, ak := range tx.Transaction.Message.AccountKeys {
+		if ak.Pubkey == walletAddr && i < len(tx.Meta.PreBalances) && i < len(tx.Meta.PostBalances) {
+			solDelta = int64(tx.Meta.PostBalances[i]) - int64(tx.Meta.PreBalances[i])
+			foundAcct = true
+			break
+		}
+	}
+	if foundAcct && solDelta > 0 {
+		cp := inSource
+		if cp == "" {
+			for _, ak := range tx.Transaction.Message.AccountKeys {
+				if ak.Signer && ak.Pubkey != walletAddr {
+					cp = ak.Pubkey
+					break
+				}
+			}
+		}
+		out = append([]WalletTransferSummary{{
+			Signature:    sig,
+			Asset:        "SOL",
+			Direction:    "incoming",
+			Address:      walletAddr,
+			Counterparty: cp,
+			AmountUnits:  solDelta,
+			Decimals:     9,
+			Slot:         tx.Slot,
+			FeeLamports:  tx.Meta.Fee,
+			BlockTime:    bt,
+		}}, out...)
+	} else if foundAcct && solDelta < 0 {
+		amt := outInstrLamports
+		if amt <= 0 {
+			amt = -solDelta - int64(tx.Meta.Fee)
+			if amt <= 0 {
+				if hasUSDCTransfer {
+					amt = 0
+				} else {
+					amt = -solDelta
+				}
+			}
+		}
+		if amt > 0 {
+			destAddr := outDest
+			if destAddr == "" {
+				destAddr = walletAddr
+			}
+			out = append([]WalletTransferSummary{{
+				Signature:    sig,
+				Asset:        "SOL",
+				Direction:    "outgoing",
+				Address:      destAddr,
+				Counterparty: walletAddr,
+				AmountUnits:  amt,
+				Decimals:     9,
+				Slot:         tx.Slot,
+				FeeLamports:  tx.Meta.Fee,
+				BlockTime:    bt,
+			}}, out...)
+		}
+	}
+
+	return out
+}
+
 // ParseUintAmount safely parses a base-10 integer string returned by Solana SPL APIs.
 func ParseUintAmount(s string) (int64, error) {
 	v, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)

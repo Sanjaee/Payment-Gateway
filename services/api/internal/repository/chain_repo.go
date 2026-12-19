@@ -7,9 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 type SolanaWalletRecord struct {
@@ -48,6 +51,8 @@ type PaymentInvoiceRecord struct {
 	Description           string         `json:"description,omitempty"`
 	SuccessURL            string         `json:"success_url,omitempty"`
 	CancelURL             string         `json:"cancel_url,omitempty"`
+	QR                    string         `json:"qr,omitempty"`
+	InvoiceURL            string         `json:"invoice_url,omitempty"`
 	Metadata              map[string]any `json:"metadata,omitempty"`
 	ExpiresAt             time.Time      `json:"expires_at"`
 	ConfirmedAt           *time.Time     `json:"confirmed_at,omitempty"`
@@ -115,6 +120,13 @@ func (r *Repository) RegisterSolanaWallet(ctx context.Context, userID, merchantI
 	if err != nil {
 		return SolanaWalletRecord{}, err
 	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO token_balances (merchant_id, wallet_id, chain_code, network_code, asset, mint_address, decimals, confirmed_units, finalized_units)
+		VALUES ($1, $2, 'solana', $3, 'SOL', '', 9, 0, 0)
+		ON CONFLICT (wallet_id, chain_code, network_code, asset) DO NOTHING
+	`, merchantID, rec.ID, network); err != nil {
+		return SolanaWalletRecord{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return SolanaWalletRecord{}, err
 	}
@@ -156,6 +168,79 @@ func (r *Repository) SyncActiveSolanaWalletForMaster(ctx context.Context, userID
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func (r *Repository) ListAllActiveSolanaWallets(ctx context.Context, network string, limit int) ([]SolanaWalletRecord, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, user_id, merchant_id, wallet_id, master_fingerprint, network_code, label, public_address, derivation_path, is_active, last_checked_slot, last_signature, created_at
+		FROM solana_wallets
+		WHERE network_code = $1 AND is_active = TRUE
+		ORDER BY updated_at DESC
+		LIMIT $2
+	`, network, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]SolanaWalletRecord, 0)
+	for rows.Next() {
+		var w SolanaWalletRecord
+		if err := rows.Scan(&w.ID, &w.UserID, &w.MerchantID, &w.WalletID, &w.MasterFingerprint, &w.Network, &w.Label, &w.PublicAddress, &w.DerivationPath, &w.IsActive, &w.LastCheckedSlot, &w.LastSignature, &w.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repository) UpsertSolanaTokenBalance(ctx context.Context, merchantID, solWalletID uuid.UUID, network, asset, mint string, decimals int, confirmedUnits int64) (existed bool, prevUnits int64, err error) {
+	if confirmedUnits < 0 {
+		confirmedUnits = 0
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return false, 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	err = tx.QueryRow(ctx, `
+		SELECT confirmed_units
+		FROM token_balances
+		WHERE wallet_id = $1 AND chain_code = 'solana' AND network_code = $2 AND asset = $3
+		FOR UPDATE
+	`, solWalletID, network, asset).Scan(&prevUnits)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if _, insErr := tx.Exec(ctx, `
+			INSERT INTO token_balances (merchant_id, wallet_id, chain_code, network_code, asset, mint_address, decimals, confirmed_units, finalized_units, updated_at)
+			VALUES ($1, $2, 'solana', $3, $4, $5, $6, $7, 0, NOW())
+			ON CONFLICT (wallet_id, chain_code, network_code, asset) DO NOTHING
+		`, merchantID, solWalletID, network, asset, mint, decimals, confirmedUnits); insErr != nil {
+			return false, 0, insErr
+		}
+		if cErr := tx.Commit(ctx); cErr != nil {
+			return false, 0, cErr
+		}
+		return false, 0, nil
+	}
+	if err != nil {
+		return false, 0, err
+	}
+	if prevUnits != confirmedUnits {
+		if _, updErr := tx.Exec(ctx, `
+			UPDATE token_balances
+			SET confirmed_units = $4, mint_address = $5, decimals = $6, updated_at = NOW()
+			WHERE wallet_id = $1 AND chain_code = 'solana' AND network_code = $2 AND asset = $3
+		`, solWalletID, network, asset, confirmedUnits, mint, decimals); updErr != nil {
+			return false, 0, updErr
+		}
+	}
+	if cErr := tx.Commit(ctx); cErr != nil {
+		return false, 0, cErr
+	}
+	return true, prevUnits, nil
 }
 
 func (r *Repository) ListSolanaWallets(ctx context.Context, userID uuid.UUID, network string) ([]SolanaWalletRecord, error) {
@@ -497,6 +582,279 @@ func (r *Repository) ListMerchantTokenBalances(ctx context.Context, merchantID u
 			return nil, err
 		}
 		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// BuildSolanaPayURI constructs a standard Solana Pay URI for native SOL or SPL tokens (e.g. USDC).
+func BuildSolanaPayURI(address, asset, amountDisplay, tokenMint string) string {
+	addr := strings.TrimSpace(address)
+	if addr == "" {
+		return ""
+	}
+	q := url.Values{}
+	if strings.TrimSpace(amountDisplay) != "" {
+		q.Set("amount", strings.TrimSpace(amountDisplay))
+	}
+	if strings.EqualFold(strings.TrimSpace(asset), "USDC") && strings.TrimSpace(tokenMint) != "" {
+		q.Set("spl-token", strings.TrimSpace(tokenMint))
+	}
+	if encoded := q.Encode(); encoded != "" {
+		return "solana:" + addr + "?" + encoded
+	}
+	return "solana:" + addr
+}
+
+type MultiChainCheckoutView struct {
+	Invoice    PaymentInvoiceRecord
+	Branding   MerchantBrandingRecord
+	QR         string
+	InvoiceURL string
+}
+
+func (r *Repository) GetMultiChainInvoiceByPublicID(ctx context.Context, merchantID *uuid.UUID, publicID string) (PaymentInvoiceRecord, error) {
+	query := `
+		SELECT id, public_id, merchant_id, external_id, chain_code, network_code, asset, token_mint, decimals,
+		       expected_amount_units, received_amount_units, expected_amount_display, receiving_address, tx_id,
+		       CASE
+		           WHEN status IN ('created','waiting_for_payment') AND expires_at < NOW() THEN 'expired'
+		           ELSE status
+		       END AS status,
+		       settlement_policy, description, success_url, cancel_url, expires_at, confirmed_at, settled_at, created_at
+		FROM payment_invoices
+		WHERE public_id = $1`
+	args := []any{strings.TrimSpace(publicID)}
+	if merchantID != nil {
+		query += ` AND merchant_id = $2`
+		args = append(args, *merchantID)
+	}
+	var rec PaymentInvoiceRecord
+	err := r.pool.QueryRow(ctx, query, args...).Scan(
+		&rec.ID, &rec.PublicID, &rec.MerchantID, &rec.ExternalID, &rec.Chain, &rec.Network, &rec.Asset,
+		&rec.TokenMint, &rec.Decimals, &rec.ExpectedAmountUnits, &rec.ReceivedAmountUnits,
+		&rec.ExpectedAmountDisplay, &rec.ReceivingAddress, &rec.TxID, &rec.Status, &rec.SettlementPolicy,
+		&rec.Description, &rec.SuccessURL, &rec.CancelURL, &rec.ExpiresAt, &rec.ConfirmedAt, &rec.SettledAt, &rec.CreatedAt,
+	)
+	if err != nil {
+		return PaymentInvoiceRecord{}, err
+	}
+	return rec, nil
+}
+
+func (r *Repository) GetMultiChainPublicCheckoutView(ctx context.Context, publicID, publicBaseURL string) (MultiChainCheckoutView, error) {
+	inv, err := r.GetMultiChainInvoiceByPublicID(ctx, nil, publicID)
+	if err != nil {
+		return MultiChainCheckoutView{}, err
+	}
+	branding, err := r.GetMerchantBranding(ctx, inv.MerchantID)
+	if err != nil {
+		return MultiChainCheckoutView{}, err
+	}
+	if strings.TrimSpace(branding.PrimaryColor) == "" {
+		branding.PrimaryColor = "#0F172A"
+	}
+	if strings.TrimSpace(branding.AccentColor) == "" {
+		branding.AccentColor = "#F7931A"
+	}
+	qr := BuildSolanaPayURI(inv.ReceivingAddress, inv.Asset, inv.ExpectedAmountDisplay, inv.TokenMint)
+	invURL := strings.TrimRight(strings.TrimSpace(publicBaseURL), "/") + "/checkout/" + inv.PublicID
+	inv.QR = qr
+	inv.InvoiceURL = invURL
+	return MultiChainCheckoutView{
+		Invoice:    inv,
+		Branding:   branding,
+		QR:         qr,
+		InvoiceURL: invURL,
+	}, nil
+}
+
+type ChainTransactionItem struct {
+	ID            string    `json:"id"`
+	Chain         string    `json:"chain"`
+	Network       string    `json:"network"`
+	Asset         string    `json:"asset"`
+	TokenMint     string    `json:"token_mint,omitempty"`
+	Decimals      int       `json:"decimals"`
+	Direction     string    `json:"direction"`
+	TxID          string    `json:"txid"`
+	AmountUnits   int64     `json:"amount_units"`
+	AmountDisplay string    `json:"amount_display"`
+	Address       string    `json:"address"`
+	SenderAddress string    `json:"sender_address,omitempty"`
+	InvoiceID     string    `json:"invoice_id"`
+	Status        string    `json:"status"`
+	SlotOrHeight  int64     `json:"slot_or_height"`
+	Confirmations int       `json:"confirmations"`
+	ProviderName  string    `json:"provider_name,omitempty"`
+	Timestamp     time.Time `json:"timestamp"`
+}
+
+type SolanaWalletTxInput struct {
+	MerchantID          uuid.UUID
+	WalletID            uuid.UUID
+	Network             string
+	TxID                string
+	Asset               string
+	TokenMint           string
+	Decimals            int
+	Direction           string
+	AmountUnits         int64
+	AmountDisplay       string
+	Address             string
+	CounterpartyAddress string
+	InvoicePublicID     string
+	Status              string
+	Slot                uint64
+	FeeLamports         uint64
+	ProviderName        string
+	BlockTime           time.Time
+}
+
+func (r *Repository) UpsertSolanaWalletTransaction(ctx context.Context, in SolanaWalletTxInput) error {
+	if in.BlockTime.IsZero() {
+		in.BlockTime = time.Now().UTC()
+	}
+	if in.Status == "" {
+		in.Status = "confirmed"
+	}
+	if in.Decimals <= 0 {
+		in.Decimals = 9
+	}
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO solana_wallet_transactions (
+			merchant_id, wallet_id, network_code, tx_id, asset, token_mint, decimals,
+			direction, amount_units, amount_display, address, counterparty_address,
+			invoice_public_id, status, slot, fee_lamports, provider_name, block_time, updated_at
+		) VALUES (
+			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,NOW()
+		)
+		ON CONFLICT (network_code, wallet_id, tx_id, asset) DO UPDATE SET
+			amount_units = EXCLUDED.amount_units,
+			amount_display = EXCLUDED.amount_display,
+			address = CASE WHEN EXCLUDED.address <> '' THEN EXCLUDED.address ELSE solana_wallet_transactions.address END,
+			counterparty_address = CASE WHEN EXCLUDED.counterparty_address <> '' THEN EXCLUDED.counterparty_address ELSE solana_wallet_transactions.counterparty_address END,
+			invoice_public_id = CASE WHEN solana_wallet_transactions.invoice_public_id <> '' THEN solana_wallet_transactions.invoice_public_id ELSE EXCLUDED.invoice_public_id END,
+			status = CASE
+				WHEN solana_wallet_transactions.status = 'finalized' THEN 'finalized'
+				WHEN EXCLUDED.status = 'finalized' THEN 'finalized'
+				WHEN EXCLUDED.status = 'confirmed' THEN 'confirmed'
+				ELSE solana_wallet_transactions.status
+			END,
+			slot = GREATEST(solana_wallet_transactions.slot, EXCLUDED.slot),
+			fee_lamports = GREATEST(solana_wallet_transactions.fee_lamports, EXCLUDED.fee_lamports),
+			provider_name = CASE WHEN EXCLUDED.provider_name <> '' THEN EXCLUDED.provider_name ELSE solana_wallet_transactions.provider_name END,
+			block_time = CASE WHEN EXCLUDED.slot > 0 THEN EXCLUDED.block_time ELSE solana_wallet_transactions.block_time END,
+			updated_at = NOW()
+	`, in.MerchantID, in.WalletID, in.Network, in.TxID, in.Asset, in.TokenMint, in.Decimals,
+		in.Direction, in.AmountUnits, in.AmountDisplay, in.Address, in.CounterpartyAddress,
+		in.InvoicePublicID, in.Status, int64(in.Slot), int64(in.FeeLamports), in.ProviderName, in.BlockTime)
+	return err
+}
+
+func (r *Repository) UpdateSolanaWalletCursor(ctx context.Context, solWalletID uuid.UUID, slot uint64, lastSig string) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE solana_wallets
+		SET last_checked_slot = GREATEST(last_checked_slot, $2),
+		    last_signature = CASE WHEN $3 <> '' THEN $3 ELSE last_signature END,
+		    updated_at = NOW()
+		WHERE id = $1
+	`, solWalletID, int64(slot), lastSig)
+	return err
+}
+
+func (r *Repository) ListMerchantChainTransactions(ctx context.Context, merchantID uuid.UUID, chain string, limit int) ([]ChainTransactionItem, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	normChain := strings.ToLower(strings.TrimSpace(chain))
+	query := `
+		SELECT id, chain, network, asset, token_mint, decimals, direction, txid,
+		       amount_units, amount_display, address, sender_address, invoice_id,
+		       status, slot_or_height, confirmations, provider_name, ts
+		FROM (
+			SELECT swt.id::text AS id,
+			       'solana'::text AS chain,
+			       swt.network_code AS network,
+			       swt.asset,
+			       swt.token_mint,
+			       swt.decimals,
+			       swt.direction,
+			       swt.tx_id AS txid,
+			       swt.amount_units,
+			       swt.amount_display,
+			       swt.address,
+			       swt.counterparty_address AS sender_address,
+			       swt.invoice_public_id AS invoice_id,
+			       swt.status,
+			       swt.slot AS slot_or_height,
+			       CASE WHEN swt.status IN ('confirmed', 'finalized') THEN 1 ELSE 0 END AS confirmations,
+			       swt.provider_name,
+			       swt.block_time AS ts
+			FROM solana_wallet_transactions swt
+			WHERE swt.merchant_id = $1
+
+			UNION ALL
+
+			SELECT pi.id::text AS id,
+			       pi.chain_code AS chain,
+			       pi.network_code AS network,
+			       pi.asset,
+			       pi.token_mint,
+			       pi.decimals,
+			       'incoming'::text AS direction,
+			       pi.tx_id AS txid,
+			       pi.received_amount_units AS amount_units,
+			       pi.expected_amount_display AS amount_display,
+			       pi.receiving_address AS address,
+			       ''::text AS sender_address,
+			       pi.public_id AS invoice_id,
+			       COALESCE(ct.commitment_or_status, pi.status) AS status,
+			       COALESCE(ct.slot_or_height, 0) AS slot_or_height,
+			       COALESCE(ct.confirmations, 0) AS confirmations,
+			       COALESCE(ct.provider_name, '') AS provider_name,
+			       COALESCE(pi.settled_at, pi.confirmed_at, pi.updated_at) AS ts
+			FROM payment_invoices pi
+			LEFT JOIN chain_transactions ct
+			  ON ct.chain_code = pi.chain_code
+			 AND ct.network_code = pi.network_code
+			 AND ct.tx_id = pi.tx_id
+			WHERE pi.merchant_id = $1
+			  AND pi.tx_id <> ''
+			  AND NOT (
+			      pi.chain_code = 'solana' AND EXISTS (
+			          SELECT 1 FROM solana_wallet_transactions swt2
+			          WHERE swt2.merchant_id = pi.merchant_id
+			            AND swt2.network_code = pi.network_code
+			            AND swt2.tx_id = pi.tx_id
+			            AND swt2.asset = pi.asset
+			      )
+			  )
+		) combined`
+	args := []any{merchantID}
+	if normChain != "" {
+		query += ` WHERE combined.chain = $2 ORDER BY combined.ts DESC LIMIT $3`
+		args = append(args, normChain, limit)
+	} else {
+		query += ` ORDER BY combined.ts DESC LIMIT $2`
+		args = append(args, limit)
+	}
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ChainTransactionItem, 0)
+	for rows.Next() {
+		var item ChainTransactionItem
+		if err := rows.Scan(
+			&item.ID, &item.Chain, &item.Network, &item.Asset, &item.TokenMint, &item.Decimals,
+			&item.Direction, &item.TxID, &item.AmountUnits, &item.AmountDisplay, &item.Address,
+			&item.SenderAddress, &item.InvoiceID, &item.Status, &item.SlotOrHeight, &item.Confirmations,
+			&item.ProviderName, &item.Timestamp,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
 	}
 	return out, rows.Err()
 }

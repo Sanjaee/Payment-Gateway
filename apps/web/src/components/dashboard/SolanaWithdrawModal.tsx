@@ -18,6 +18,7 @@ import { isValidSolanaAddress, shortenSolanaAddress } from '@/lib/solana/address
 import { getSolanaNetworkConfig, solanaTxExplorerUrl } from '@/lib/solana/networks';
 import { signSOLTransferLocally } from '@/lib/solana/signer';
 import { decimalToBaseUnits, formatSOL } from '@/lib/solana/token';
+import { markTxNotified, toast } from '@/lib/stores/toastStore';
 import { useVaultStore } from '@/lib/stores/vaultStore';
 import type { SolanaWalletItem } from './SolanaDepositModal';
 
@@ -173,10 +174,27 @@ export function SolanaWithdrawModal({
         })
       });
 
-      setCompleted({ signature: res.signature, amount: formatSOL(lamports) });
+      const sentDisplay = formatSOL(lamports);
+      setCompleted({ signature: res.signature, amount: sentDisplay });
       setVaultPass('');
       setPassphrase('');
+      markTxNotified(`sol:out:${res.signature}`);
+      markTxNotified('sol:out:recent', 15_000);
+      toast({
+        title: 'SOL Sent',
+        description: `-${sentDisplay} SOL`
+      });
       await queryClient.invalidateQueries({ queryKey: ['solana-wallets'] });
+      await queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
+      await queryClient.invalidateQueries({ queryKey: ['transactions'] });
+      window.setTimeout(() => {
+        void queryClient.invalidateQueries({ queryKey: ['solana-wallets'] });
+        void queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
+      }, 2500);
+      window.setTimeout(() => {
+        void queryClient.invalidateQueries({ queryKey: ['solana-wallets'] });
+        void queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
+      }, 6000);
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : 'Failed to sign or broadcast SOL withdrawal.');
     } finally {

@@ -26,8 +26,8 @@ const SECTIONS: DocSection[] = [
   {
     id: 'introduction',
     title: 'Introduction',
-    summary: 'Non-custodial pure-BTC payment gateway REST API & white-label checkout.',
-    body: 'Zacrypt exposes REST endpoints under /v1/* for creating pure-BTC invoices, querying transactions, checking reconciled balances, and managing signed webhooks. Every invoice derives a fresh unique deposit address from your watch-only BIP84/BIP86 xpub—never reusing addresses and never holding private keys on the backend.'
+    summary: 'Non-custodial multi-chain (BTC, SOL, USDC SPL) payment gateway REST API & white-label checkout.',
+    body: 'Zacrypt exposes REST endpoints under /v1/* for creating Bitcoin (BTC), Solana (SOL), and USDC (SPL) invoices, querying transactions, checking reconciled balances, and managing signed webhooks. Private keys never leave the browser vault—only watch-only Bitcoin xpubs and Solana public addresses are registered.'
   },
   {
     id: 'authentication',
@@ -55,31 +55,40 @@ Authorization: Bearer pk_test_...:sk_test_...`
   {
     id: 'create-invoice',
     title: 'Create Invoice / White-Label API',
-    summary: 'POST /v1/invoices — mode "invoice" returns invoice_url (/checkout/{id}) without qr; mode "whitelabel" returns pure JSON with qr and no invoice_url.',
-    body: 'Derives the next unused HD deposit address, converts the BTC amount to integer satoshis, and starts Bitcoin Core mempool/block monitoring. When White-Label is NOT enabled (default mode: "invoice"), the response returns invoice_url ("http://localhost:3000/checkout/{id}") without a qr field. When White-Label IS enabled (mode: "whitelabel" or white_label: true), there is no hosted page—it returns pure JSON with the BIP21 qr field so you can build your own UI.',
-    codeLabel: 'Request & Modes',
-    code: `POST /v1/invoices
+    summary: 'POST /v1/invoices — supports chain "bitcoin" (BTC) or "solana" (SOL / USDC SPL) in invoice or whitelabel mode.',
+    body: 'Pass chain ("bitcoin" default or "solana") and asset ("BTC", "SOL", or "USDC"). In default mode ("invoice"), the response returns invoice_url ("/checkout/{id}") without a qr field. In White-Label mode (mode: "whitelabel" or white_label: true), it omits invoice_url and returns pure JSON with a BIP21 (bitcoin:) or Solana Pay (solana:) qr URI.',
+    codeLabel: 'Request Examples (BTC / SOL / USDC)',
+    code: `POST https://zacrypt.com/v1/invoices
 Idempotency-Key: order-10001-create
 
-// 1. Standard Invoice (Hosted Page: returns "invoice_url", NO "qr" field)
+// 1. Bitcoin Hosted Invoice
 {
+  "chain": "bitcoin",
+  "asset": "BTC",
   "external_id": "ORDER-10001",
   "amount": "0.001",
   "mode": "invoice",
-  "description": "Order Payment",
-  "script_type": "bip84",
-  "success_url": "https://merchant.com/success",
-  "cancel_url": "https://merchant.com/cancel"
+  "script_type": "bip84"
 }
 
-// 2. White-Label Pure API (Custom UI: returns "qr" field, NO "invoice_url")
+// 2. Solana Native SOL (White-Label JSON + Solana Pay QR)
 {
-  "external_id": "ORDER-10001",
-  "amount": "0.001",
+  "chain": "solana",
+  "asset": "SOL",
+  "external_id": "ORDER-10002",
+  "amount": "0.5",
   "mode": "whitelabel",
-  "white_label": true,
-  "description": "Order Payment",
-  "script_type": "bip84"
+  "white_label": true
+}
+
+// 3. USDC SPL on Solana (Hosted Invoice)
+{
+  "chain": "solana",
+  "asset": "USDC",
+  "external_id": "ORDER-10003",
+  "amount": "25.00",
+  "mode": "invoice",
+  "description": "Pro Subscription"
 }`
   },
   {
@@ -88,9 +97,9 @@ Idempotency-Key: order-10001-create
     summary: 'GET /v1/invoices/{id} — inspect payment status, confirmations, and txids.',
     body: 'Returns full invoice state including required_sats, received_sats, confirmed_sats, status (pending, detected, confirming, confirmed, underpaid, overpaid, expired, late_payment, failed), and matched blockchain payments.',
     codeLabel: 'cURL',
-    code: `curl -s http://localhost:3000/v1/invoices/inv_example \\
-  -H "X-API-Key: $BTC_PK" \\
-  -H "X-API-Secret: $BTC_SK"`
+    code: `curl -s https://zacrypt.com/v1/invoices/inv_example \\
+  -H "X-API-Key: $ZACRYPT_PK" \\
+  -H "X-API-Secret: $ZACRYPT_SK"`
   },
   {
     id: 'list-transactions',
@@ -98,9 +107,9 @@ Idempotency-Key: order-10001-create
     summary: 'GET /v1/transactions — retrieve incoming deposits and outgoing withdrawals.',
     body: 'Requires transactions:read permission. Returns on-chain and mempool transactions with confirmation counts, block height, fee in satoshis, and associated invoice IDs.',
     codeLabel: 'cURL',
-    code: `curl -s http://localhost:3000/v1/transactions \\
-  -H "X-API-Key: $BTC_PK" \\
-  -H "X-API-Secret: $BTC_SK"`
+    code: `curl -s https://zacrypt.com/v1/transactions \\
+  -H "X-API-Key: $ZACRYPT_PK" \\
+  -H "X-API-Secret: $ZACRYPT_SK"`
   },
   {
     id: 'webhooks',
@@ -145,11 +154,11 @@ export function verifyWebhook(secret, header, rawBody) {
     summary: 'Create invoices and verify webhooks in Go.',
     body: 'Standard net/http Go snippet for creating an invoice with Idempotency-Key.',
     codeLabel: 'Go Example',
-    code: `reqBody := []byte(\`{"external_id":"ORDER-10001","amount":"0.001","description":"Order Payment"}\`)
-req, _ := http.NewRequest("POST", "http://localhost:3000/v1/invoices", bytes.NewReader(reqBody))
+    code: `reqBody := []byte(\`{"chain":"solana","asset":"USDC","external_id":"ORDER-10001","amount":"25.00","mode":"whitelabel"}\`)
+req, _ := http.NewRequest("POST", "https://zacrypt.com/v1/invoices", bytes.NewReader(reqBody))
 req.Header.Set("Content-Type", "application/json")
-req.Header.Set("X-API-Key", os.Getenv("BTC_PK"))
-req.Header.Set("X-API-Secret", os.Getenv("BTC_SK"))
+req.Header.Set("X-API-Key", os.Getenv("ZACRYPT_PK"))
+req.Header.Set("X-API-Secret", os.Getenv("ZACRYPT_SK"))
 req.Header.Set("Idempotency-Key", "order-10001")
 resp, err := http.DefaultClient.Do(req)`
   },
@@ -157,20 +166,22 @@ resp, err := http.DefaultClient.Do(req)`
     id: 'js-sdk',
     title: 'JavaScript SDK Examples',
     summary: 'Fetch invoice creation in TypeScript / Node.js.',
-    body: 'Zero-dependency fetch example using Test or Live credentials.',
+    body: 'Zero-dependency fetch example supporting BTC, SOL, and USDC.',
     codeLabel: 'TypeScript Example',
-    code: `const res = await fetch('http://localhost:3000/v1/invoices', {
+    code: `const res = await fetch('https://zacrypt.com/v1/invoices', {
   method: 'POST',
   headers: {
     'Content-Type': 'application/json',
-    'X-API-Key': process.env.BTC_PK!,
-    'X-API-Secret': process.env.BTC_SK!,
+    'X-API-Key': process.env.ZACRYPT_PK!,
+    'X-API-Secret': process.env.ZACRYPT_SK!,
     'Idempotency-Key': 'order-10001'
   },
   body: JSON.stringify({
+    chain: 'solana',
+    asset: 'SOL',
     external_id: 'ORDER-10001',
-    amount: '0.001',
-    description: 'Order Payment'
+    amount: '0.5',
+    mode: 'invoice'
   })
 });
 const invoice = await res.json();`
@@ -179,14 +190,14 @@ const invoice = await res.json();`
     id: 'curl-examples',
     title: 'cURL Examples',
     summary: 'Copyable CLI test workflow.',
-    body: 'Test invoice creation, balance query, and webhook creation directly from terminal.',
+    body: 'Test BTC, SOL, or USDC invoice creation directly from terminal.',
     codeLabel: 'cURL Create Invoice',
-    code: `curl -X POST http://localhost:3000/v1/invoices \\
+    code: `curl -X POST https://zacrypt.com/v1/invoices \\
   -H "Content-Type: application/json" \\
-  -H "X-API-Key: $BTC_PK" \\
-  -H "X-API-Secret: $BTC_SK" \\
+  -H "X-API-Key: $ZACRYPT_PK" \\
+  -H "X-API-Secret: $ZACRYPT_SK" \\
   -H "Idempotency-Key: order-10001" \\
-  -d '{"external_id":"ORDER-10001","amount":"0.001","description":"Order Payment"}'`
+  -d '{"chain":"bitcoin","asset":"BTC","external_id":"ORDER-10001","amount":"0.001","mode":"invoice"}'`
   }
 ];
 
@@ -255,9 +266,9 @@ export default function DevelopersPage() {
                 <CardTitle>All API Endpoints Reference</CardTitle>
               </CardHeader>
               <CardContent className="text-xs space-y-2 font-mono">
-                <div>POST /v1/invoices — Create pure-BTC invoice (invoices:create)</div>
-                <div>GET /v1/invoices — List merchant invoices (invoices:read)</div>
-                <div>GET /v1/invoices/{'{id}'} — Retrieve invoice details (invoices:read)</div>
+                <div>POST /v1/invoices — Create BTC, SOL, or USDC invoice (invoices:create)</div>
+                <div>GET /v1/invoices?chain=bitcoin|solana — List merchant invoices (invoices:read)</div>
+                <div>GET /v1/invoices/{'{id}'} — Retrieve BTC or Solana invoice details (invoices:read)</div>
                 <div>GET /v1/transactions — List transactions (transactions:read)</div>
                 <div>GET /v1/balance — Ledger-reconciled BTC balance (balance:read)</div>
                 <div>GET/POST/DELETE /v1/webhooks — Manage webhooks (webhooks:manage)</div>

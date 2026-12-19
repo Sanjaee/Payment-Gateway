@@ -281,7 +281,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, reason string) error {
 						if confUpd {
 							confsUpdated++
 						}
-						allImpacts = append(allImpacts, impacts...)
+						if disc || confUpd {
+							allImpacts = append(allImpacts, impacts...)
+						}
 						mu.Unlock()
 					}
 					r.repo.MarkMonitoredAddressChecked(ctx, r.cfg.Network, addr, lastSeen)
@@ -322,19 +324,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, reason string) error {
 				if confUpd {
 					confsUpdated++
 				}
-				allImpacts = append(allImpacts, impacts...)
+				if disc || confUpd {
+					allImpacts = append(allImpacts, impacts...)
+				}
 			}
 		}
 	}
 
 	// Emit realtime WebSocket/SSE notifications via PG LISTEN/NOTIFY for impacted wallets/invoices.
+	nowRFC := time.Now().UTC().Format(time.RFC3339)
 	for _, imp := range allImpacts {
-		payload := map[string]any{
-			"event":       "wallet.tx_" + imp.Status,
+		walletEvt := map[string]any{
+			"event":       canonicalWalletTxEvent(imp.Status),
+			"chain":       "bitcoin",
 			"network":     r.cfg.Network,
 			"merchant_id": imp.MerchantID.String(),
 			"wallet_id":   imp.WalletID.String(),
-			"timestamp":   time.Now().UTC().Format(time.RFC3339),
+			"timestamp":   nowRFC,
 			"data": map[string]any{
 				"txid":        imp.TxID,
 				"status":      imp.Status,
@@ -342,18 +348,27 @@ func (r *Reconciler) Reconcile(ctx context.Context, reason string) error {
 				"amount_sats": imp.AmountSats,
 			},
 		}
+		_ = r.repo.NotifyEvent(ctx, walletEvt)
+
 		if imp.InvoicePublicID != "" {
-			payload["event"] = "invoice." + imp.InvoiceStatus
-			payload["invoice_id"] = imp.InvoicePublicID
-			payload["data"] = map[string]any{
-				"invoice_id":    imp.InvoicePublicID,
-				"status":        imp.InvoiceStatus,
-				"txid":          imp.TxID,
-				"received_sats": imp.AmountSats,
-				"required_sats": imp.RequiredSats,
+			invEvt := map[string]any{
+				"event":       "invoice." + imp.InvoiceStatus,
+				"chain":       "bitcoin",
+				"network":     r.cfg.Network,
+				"merchant_id": imp.MerchantID.String(),
+				"wallet_id":   imp.WalletID.String(),
+				"invoice_id":  imp.InvoicePublicID,
+				"timestamp":   nowRFC,
+				"data": map[string]any{
+					"invoice_id":    imp.InvoicePublicID,
+					"status":        imp.InvoiceStatus,
+					"txid":          imp.TxID,
+					"received_sats": imp.AmountSats,
+					"required_sats": imp.RequiredSats,
+				},
 			}
+			_ = r.repo.NotifyEvent(ctx, invEvt)
 		}
-		_ = r.repo.NotifyEvent(ctx, payload)
 	}
 
 	if tipHeight > 0 {
@@ -453,6 +468,21 @@ func (r *Reconciler) processProviderTx(
 
 	impacts, err = r.repo.ReconcileConfirmedTxAtomic(ctx, r.cfg.Network, bHashPtr, bHeightIntPtr, confs, bTime, itx)
 	return inserted, inserted && confs > 0, impacts, err
+}
+
+// canonicalWalletTxEvent maps repository tx statuses to the canonical WebSocket event names
+// shared between the legacy bitcoind scanner and the multi-provider reconciler.
+func canonicalWalletTxEvent(status string) string {
+	switch status {
+	case "mempool":
+		return "wallet.transaction.detected"
+	case "confirming":
+		return "wallet.transaction.confirming"
+	case "confirmed":
+		return "wallet.transaction.confirmed"
+	default:
+		return "wallet.transaction." + status
+	}
 }
 
 // ConvertProviderTx maps a provider-agnostic Transaction into the repository IndexedTx model.

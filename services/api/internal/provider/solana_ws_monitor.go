@@ -29,6 +29,7 @@ type SolanaWSMonitor struct {
 	maxAddrs   int
 	mu         sync.RWMutex
 	subscribed map[string]struct{}
+	subNotify  chan struct{}
 	dialer     *websocket.Dialer
 }
 
@@ -48,6 +49,7 @@ func NewSolanaWSMonitor(manager *SolanaManager, queueSize, maxAddrs int, logger 
 		events:     make(chan ProviderEvent, queueSize),
 		maxAddrs:   maxAddrs,
 		subscribed: make(map[string]struct{}),
+		subNotify:  make(chan struct{}, 1),
 		dialer: &websocket.Dialer{
 			HandshakeTimeout: 10 * time.Second,
 			TLSClientConfig:  &tls.Config{MinVersion: tls.VersionTLS12},
@@ -71,6 +73,10 @@ func (w *SolanaWSMonitor) SetAddresses(addrs []string) {
 	}
 	w.subscribed = next
 	w.mu.Unlock()
+	select {
+	case w.subNotify <- struct{}{}:
+	default:
+	}
 }
 
 func (w *SolanaWSMonitor) snapshotAddresses() []string {
@@ -143,11 +149,17 @@ func (w *SolanaWSMonitor) runSingle(ctx context.Context, prov wsConnectable) {
 		w.refreshGlobalWS()
 		w.logger.Info("solana_ws_connected", slog.String("provider", prov.Name()))
 
+		var writeMu sync.Mutex
+		sentAddrs := make(map[string]struct{})
+		writeMu.Lock()
 		_ = conn.WriteJSON(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "slotSubscribe"})
 		reqID := 2
 		for _, addr := range w.snapshotAddresses() {
 			if ctx.Err() != nil {
 				break
+			}
+			if _, ok := sentAddrs[addr]; ok {
+				continue
 			}
 			_ = conn.WriteJSON(map[string]any{
 				"jsonrpc": "2.0",
@@ -158,8 +170,10 @@ func (w *SolanaWSMonitor) runSingle(ctx context.Context, prov wsConnectable) {
 					map[string]any{"commitment": "confirmed"},
 				},
 			})
+			sentAddrs[addr] = struct{}{}
 			reqID++
 		}
+		writeMu.Unlock()
 
 		w.emit(ProviderEvent{Type: "reconnect", ProviderName: prov.Name(), ReceivedAt: time.Now().UTC()})
 		_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
@@ -178,6 +192,25 @@ func (w *SolanaWSMonitor) runSingle(ctx context.Context, prov wsConnectable) {
 				case <-ctx.Done():
 					_ = conn.Close()
 					return
+				case <-w.subNotify:
+					writeMu.Lock()
+					for _, addr := range w.snapshotAddresses() {
+						if _, ok := sentAddrs[addr]; ok {
+							continue
+						}
+						_ = conn.WriteJSON(map[string]any{
+							"jsonrpc": "2.0",
+							"id":      reqID,
+							"method":  "logsSubscribe",
+							"params": []any{
+								map[string]any{"mentions": []string{addr}},
+								map[string]any{"commitment": "confirmed"},
+							},
+						})
+						sentAddrs[addr] = struct{}{}
+						reqID++
+					}
+					writeMu.Unlock()
 				case <-t.C:
 					_ = conn.WriteControl(websocket.PingMessage, []byte("ping"), time.Now().Add(5*time.Second))
 				}

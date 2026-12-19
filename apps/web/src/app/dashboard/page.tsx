@@ -21,6 +21,7 @@ import { MultiChainAddressPopover } from '@/components/dashboard/MultiChainAddre
 import { SolanaDepositModal, type SolanaWalletItem } from '@/components/dashboard/SolanaDepositModal';
 import { SolanaWithdrawModal } from '@/components/dashboard/SolanaWithdrawModal';
 import { WithdrawModal } from '@/components/dashboard/WithdrawModal';
+import { ChainIcon } from '@/components/ui/ChainIcon';
 import {
   Badge,
   Button,
@@ -60,6 +61,22 @@ interface OverviewResp {
     expired_failed_invoices: number;
   };
   recent_txs: TransactionListItem[];
+  recent_solana_txs?: Array<{
+    id: string;
+    chain: string;
+    network: string;
+    asset: string;
+    txid: string;
+    direction: 'incoming' | 'outgoing';
+    amount_units: number;
+    amount_display: string;
+    address: string;
+    sender_address?: string;
+    invoice_id: string;
+    status: string;
+    slot_or_height: number;
+    timestamp: string;
+  }>;
   recent_invoices: InvoiceRecord[];
 }
 
@@ -103,7 +120,9 @@ export default function DashboardPage() {
 
   const { data, isLoading, refetch } = useQuery({
     queryKey: ['dashboard-overview'],
-    queryFn: () => apiRequest<OverviewResp>('/api/v1/dashboard/overview')
+    queryFn: () => apiRequest<OverviewResp>('/api/v1/dashboard/overview'),
+    refetchInterval: 10_000,
+    refetchIntervalInBackground: false
   });
 
   const { data: solData, refetch: refetchSol } = useQuery({
@@ -115,7 +134,27 @@ export default function DashboardPage() {
         active_wallet?: SolanaWalletItem | null;
         paired_wallet_id?: string;
         paired_fingerprint?: string;
-      }>('/api/v1/solana/wallets')
+      }>('/api/v1/solana/wallets'),
+    refetchInterval: 10_000,
+    refetchIntervalInBackground: false
+  });
+  const { data: solInvoicesData, refetch: refetchSolInvoices } = useQuery({
+    queryKey: ['multichain-invoices', 'solana'],
+    queryFn: () =>
+      apiRequest<{
+        invoices: Array<{
+          id: string;
+          id_public: string;
+          external_id: string;
+          chain: 'solana';
+          asset: string;
+          expected_amount: string;
+          status: string;
+          created_at: string;
+        }>;
+      }>('/api/v1/multi-chain/invoices?chain=solana'),
+    refetchInterval: 10_000,
+    refetchIntervalInBackground: false
   });
   const activeSolWallet =
     solData?.active_wallet !== undefined
@@ -145,6 +184,7 @@ export default function DashboardPage() {
     await queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
     await queryClient.invalidateQueries({ queryKey: ['wallet-me'] });
     await queryClient.invalidateQueries({ queryKey: ['solana-wallets'] });
+    await queryClient.invalidateQueries({ queryKey: ['multichain-invoices'] });
     await queryClient.invalidateQueries({ queryKey: ['invoices'] });
     await queryClient.invalidateQueries({ queryKey: ['transactions'] });
     await queryClient.invalidateQueries({ queryKey: ['withdrawals'] });
@@ -217,6 +257,7 @@ export default function DashboardPage() {
               onClick={() => {
                 void refetch();
                 void refetchSol();
+                void refetchSolInvoices();
               }}
             >
               <RefreshCw className="h-3.5 w-3.5" /> Refresh
@@ -449,42 +490,76 @@ export default function DashboardPage() {
                   </Link>
                 </CardHeader>
                 <CardContent>
-                  {data.recent_invoices.length === 0 ? (
-                    <div className="text-xs text-[var(--fg-muted)] py-6 text-center">
-                      No invoices created yet.
-                    </div>
-                  ) : (
-                    <div className="space-y-2.5">
-                      {data.recent_invoices.map((inv) => (
-                        <div
-                          key={inv.id}
-                          className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-xs"
-                        >
-                          <div className="min-w-0">
-                            <div className="font-medium flex items-center gap-2">
-                              <span className="font-mono">{inv.public_id}</span>
-                              {inv.external_id && (
-                                <span className="text-[var(--fg-muted)]">({inv.external_id})</span>
-                              )}
-                            </div>
-                            <div className="text-[var(--fg-muted)] mt-0.5">
-                              {inv.btc_amount} BTC ({formatSats(inv.required_sats)} sats)
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <StatusBadge status={inv.status} />
-                            <Link
-                              href={`/checkout/${inv.public_id}`}
-                              target="_blank"
-                              className="p-1 text-[var(--fg-muted)] hover:text-[var(--fg)]"
-                            >
-                              <ExternalLink className="h-3.5 w-3.5" />
-                            </Link>
-                          </div>
+                  {(() => {
+                    const mergedInvoices = [
+                      ...data.recent_invoices.map((inv) => ({
+                        key: `btc-${inv.id}`,
+                        public_id: inv.public_id,
+                        external_id: inv.external_id,
+                        chain: 'bitcoin' as const,
+                        asset: 'BTC',
+                        amountLine: `${inv.btc_amount} BTC (${formatSats(inv.required_sats)} sats)`,
+                        status: inv.status,
+                        created_at: inv.created_at
+                      })),
+                      ...(solInvoicesData?.invoices ?? []).map((inv) => ({
+                        key: `sol-${inv.id}`,
+                        public_id: inv.id_public,
+                        external_id: inv.external_id,
+                        chain: 'solana' as const,
+                        asset: inv.asset,
+                        amountLine: `${inv.expected_amount} ${inv.asset}`,
+                        status: inv.status,
+                        created_at: inv.created_at
+                      }))
+                    ]
+                      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+                      .slice(0, 8);
+
+                    if (mergedInvoices.length === 0) {
+                      return (
+                        <div className="text-xs text-[var(--fg-muted)] py-6 text-center">
+                          No invoices created yet.
                         </div>
-                      ))}
-                    </div>
-                  )}
+                      );
+                    }
+                    return (
+                      <div className="space-y-2.5">
+                        {mergedInvoices.map((inv) => (
+                          <div
+                            key={inv.key}
+                            className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-xs"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <ChainIcon chain={inv.chain} size="md" />
+                              <div className="min-w-0">
+                                <div className="font-medium flex items-center gap-2">
+                                  <span className="font-mono truncate">{inv.public_id}</span>
+                                  <Badge tone={inv.chain === 'bitcoin' ? 'bitcoin' : 'info'}>{inv.asset}</Badge>
+                                  {inv.external_id && (
+                                    <span className="text-[var(--fg-muted)] truncate">({inv.external_id})</span>
+                                  )}
+                                </div>
+                                <div className="text-[var(--fg-muted)] mt-0.5 tabular-nums">
+                                  {inv.amountLine}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <StatusBadge status={inv.status} />
+                              <Link
+                                href={`/checkout/${inv.public_id}`}
+                                target="_blank"
+                                className="p-1 text-[var(--fg-muted)] hover:text-[var(--fg)]"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" />
+                              </Link>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </CardContent>
               </Card>
 
@@ -492,25 +567,74 @@ export default function DashboardPage() {
                 <CardHeader className="flex flex-row items-center justify-between">
                   <div>
                     <CardTitle>Realtime Transaction Activity</CardTitle>
-                    <CardDescription>Confirmed & mempool on-chain events</CardDescription>
+                    <CardDescription>
+                      {activeChain === 'BTC'
+                        ? 'Bitcoin confirmed & mempool events'
+                        : 'Solana confirmed & finalized events'}
+                    </CardDescription>
                   </div>
-                  <Link href="/transactions" className="text-xs text-[#F7931A] hover:underline">
+                  <Link href="/transactions" className={activeChain === 'BTC' ? 'text-xs text-[#F7931A] hover:underline' : 'text-xs text-violet-400 hover:underline'}>
                     View all
                   </Link>
                 </CardHeader>
                 <CardContent>
-                  {data.recent_txs.length === 0 ? (
+                  {activeChain === 'BTC' ? (
+                    data.recent_txs.length === 0 ? (
+                      <div className="text-xs text-[var(--fg-muted)] py-6 text-center">
+                        No Bitcoin transactions observed yet.
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {data.recent_txs.map((tx) => (
+                          <div
+                            key={tx.id}
+                            className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-xs"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <ChainIcon chain="bitcoin" size="sm" />
+                              {tx.direction === 'incoming' ? (
+                                <ArrowDownLeft className="h-4 w-4 text-emerald-400 shrink-0" />
+                              ) : (
+                                <ArrowUpRight className="h-4 w-4 text-amber-400 shrink-0" />
+                              )}
+                              <div className="min-w-0">
+                                <div className="font-mono">{shortHash(tx.txid)}</div>
+                                <div className="text-[var(--fg-muted)]">
+                                  {formatDateTime(tx.timestamp)} • {tx.confirmations} conf
+                                </div>
+                              </div>
+                            </div>
+                            <div className="text-right">
+                              <div className="font-semibold tracking-tight tabular-nums">
+                                {tx.direction === 'incoming' ? '+' : '-'}
+                                {formatBtcFromSats(tx.amount_sats)} BTC
+                              </div>
+                              <StatusBadge
+                                status={tx.status}
+                                label={
+                                  tx.status === 'mempool' || tx.status === 'confirming'
+                                    ? `${tx.status} · ${Math.min(100, Math.round((tx.confirmations / 6) * 100))}%`
+                                    : undefined
+                                }
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )
+                  ) : (data.recent_solana_txs ?? []).length === 0 ? (
                     <div className="text-xs text-[var(--fg-muted)] py-6 text-center">
-                      No on-chain transactions observed yet.
+                      No Solana transactions observed yet.
                     </div>
                   ) : (
                     <div className="space-y-2.5">
-                      {data.recent_txs.map((tx) => (
+                      {(data.recent_solana_txs ?? []).map((tx) => (
                         <div
-                          key={tx.id}
+                          key={`sol-${tx.id}-${tx.txid}`}
                           className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-xs"
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
+                            <ChainIcon chain="solana" size="sm" />
                             {tx.direction === 'incoming' ? (
                               <ArrowDownLeft className="h-4 w-4 text-emerald-400 shrink-0" />
                             ) : (
@@ -519,23 +643,17 @@ export default function DashboardPage() {
                             <div className="min-w-0">
                               <div className="font-mono">{shortHash(tx.txid)}</div>
                               <div className="text-[var(--fg-muted)]">
-                                {formatDateTime(tx.timestamp)} • {tx.confirmations} conf
+                                {formatDateTime(tx.timestamp)}
+                                {tx.slot_or_height > 0 ? ` • slot #${tx.slot_or_height}` : ''}
                               </div>
                             </div>
                           </div>
                           <div className="text-right">
                             <div className="font-semibold tracking-tight tabular-nums">
                               {tx.direction === 'incoming' ? '+' : '-'}
-                              {formatBtcFromSats(tx.amount_sats)} BTC
+                              {tx.amount_display} {tx.asset}
                             </div>
-                            <StatusBadge
-                              status={tx.status}
-                              label={
-                                tx.status === 'mempool' || tx.status === 'confirming'
-                                  ? `${tx.status} · ${Math.min(100, Math.round((tx.confirmations / 6) * 100))}%`
-                                  : undefined
-                              }
-                            />
+                            <StatusBadge status={tx.status} />
                           </div>
                         </div>
                       ))}

@@ -255,6 +255,11 @@ func (s *Server) handleListMultiChainInvoices(w http.ResponseWriter, r *http.Req
 		s.writeInternalError(w, r, "multichain_invoices_error", err)
 		return
 	}
+	baseURL := strings.TrimRight(s.cfg.PublicBaseURL, "/")
+	for i := range list {
+		list[i].InvoiceURL = baseURL + "/checkout/" + list[i].PublicID
+		list[i].QR = repository.BuildSolanaPayURI(list[i].ReceivingAddress, list[i].Asset, list[i].ExpectedAmountDisplay, list[i].TokenMint)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"invoices": list})
 }
 
@@ -428,6 +433,38 @@ func (s *Server) handleSolanaBroadcast(w http.ResponseWriter, r *http.Request) {
 		IPAddress:    s.clientIPString(r),
 		UserAgent:    r.UserAgent(),
 		Metadata:     map[string]any{"sol_network": s.cfg.SolNetwork, "lamports": req.Lamports, "to_address": strings.TrimSpace(req.To)},
+	})
+	if solWallet, wErr := s.repo.GetActiveSolanaWalletForMerchant(r.Context(), u.MerchantID, s.cfg.SolNetwork); wErr == nil {
+		_ = s.repo.UpsertSolanaWalletTransaction(r.Context(), repository.SolanaWalletTxInput{
+			MerchantID:          u.MerchantID,
+			WalletID:            solWallet.ID,
+			Network:             s.cfg.SolNetwork,
+			TxID:                sig,
+			Asset:               "SOL",
+			Decimals:            9,
+			Direction:           "outgoing",
+			AmountUnits:         req.Lamports,
+			AmountDisplay:       solana.FormatBaseUnits(req.Lamports, 9),
+			Address:             strings.TrimSpace(req.To),
+			CounterpartyAddress: solWallet.PublicAddress,
+			Status:              "broadcast",
+			BlockTime:           time.Now().UTC(),
+		})
+	}
+	_ = s.repo.NotifyEvent(r.Context(), map[string]any{
+		"event":       "solana.withdrawal.broadcast",
+		"chain":       "solana",
+		"network":     s.cfg.SolNetwork,
+		"merchant_id": u.MerchantID.String(),
+		"timestamp":   time.Now().UTC().Format(time.RFC3339),
+		"data": map[string]any{
+			"signature":      sig,
+			"asset":          "SOL",
+			"direction":      "outgoing",
+			"lamports":       req.Lamports,
+			"amount_display": solana.FormatBaseUnits(req.Lamports, 9),
+			"to_address":     strings.TrimSpace(req.To),
+		},
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"signature": sig,

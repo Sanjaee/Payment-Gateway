@@ -37,6 +37,10 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 	if recentTxs == nil {
 		recentTxs = []repository.TransactionListItem{}
 	}
+	recentSolTxs, _ := s.repo.ListMerchantChainTransactions(r.Context(), u.MerchantID, "solana", 10)
+	if recentSolTxs == nil {
+		recentSolTxs = []repository.ChainTransactionItem{}
+	}
 	recentInvoices, _ := s.repo.ListWalletInvoices(r.Context(), u.MerchantID, wallet.ID, s.cfg.Network, "", 8)
 	if recentInvoices == nil {
 		recentInvoices = []repository.InvoiceRecord{}
@@ -58,15 +62,23 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 		"balances":                balances,
 		"invoice_counts":          invCounts,
 		"recent_txs":              recentTxs,
+		"recent_solana_txs":       recentSolTxs,
 		"recent_invoices":         recentInvoices,
 	})
 }
 
 func (s *Server) handleListTransactions(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.SessionUserFromContext(r.Context())
+	solTxs, _ := s.repo.ListMerchantChainTransactions(r.Context(), u.MerchantID, "solana", 100)
+	if solTxs == nil {
+		solTxs = []repository.ChainTransactionItem{}
+	}
 	wallet, err := s.repo.GetWalletByUserAndNetwork(r.Context(), u.UserID, s.cfg.Network)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"transactions": []any{}})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"transactions":        []any{},
+			"solana_transactions": solTxs,
+		})
 		return
 	}
 	txs, err := s.repo.ListWalletTransactions(r.Context(), wallet.ID, s.cfg.Network, 100)
@@ -77,7 +89,10 @@ func (s *Server) handleListTransactions(w http.ResponseWriter, r *http.Request) 
 	if txs == nil {
 		txs = []repository.TransactionListItem{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"transactions": txs})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"transactions":        txs,
+		"solana_transactions": solTxs,
+	})
 }
 
 func (s *Server) handleDashboardListInvoices(w http.ResponseWriter, r *http.Request) {
@@ -146,6 +161,8 @@ func (s *Server) handleDashboardCreateInvoice(w http.ResponseWriter, r *http.Req
 			writeError(w, status, errCode, errMsg)
 			return
 		}
+		solRec.QR = repository.BuildSolanaPayURI(solRec.ReceivingAddress, solRec.Asset, solRec.ExpectedAmountDisplay, solRec.TokenMint)
+		solRec.InvoiceURL = strings.TrimRight(s.cfg.PublicBaseURL, "/") + "/checkout/" + solRec.PublicID
 		writeJSON(w, http.StatusCreated, map[string]any{"invoice": solRec})
 		return
 	}
@@ -176,9 +193,16 @@ func (s *Server) handleDashboardGetInvoice(w http.ResponseWriter, r *http.Reques
 	u, _ := auth.SessionUserFromContext(r.Context())
 	pubID := chi.URLParam(r, "id")
 	rec, err := s.repo.GetInvoiceByPublicID(r.Context(), &u.MerchantID, pubID, s.cfg.PublicBaseURL)
-	if err != nil {
+	if err == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"invoice": rec})
+		return
+	}
+	mcRec, mcErr := s.repo.GetMultiChainInvoiceByPublicID(r.Context(), &u.MerchantID, pubID)
+	if mcErr != nil {
 		writeError(w, http.StatusNotFound, "not_found", "Invoice not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"invoice": rec})
+	mcRec.QR = repository.BuildSolanaPayURI(mcRec.ReceivingAddress, mcRec.Asset, mcRec.ExpectedAmountDisplay, mcRec.TokenMint)
+	mcRec.InvoiceURL = strings.TrimRight(s.cfg.PublicBaseURL, "/") + "/checkout/" + mcRec.PublicID
+	writeJSON(w, http.StatusOK, map[string]any{"invoice": mcRec})
 }

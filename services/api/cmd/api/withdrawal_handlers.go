@@ -123,6 +123,9 @@ func (s *Server) handleBroadcastWithdrawal(w http.ResponseWriter, r *http.Reques
 		} else if errors.Is(err, withdrawal.ErrWithdrawalExpired) {
 			status = http.StatusGone
 			code = "withdrawal_expired"
+		} else if errors.Is(err, withdrawal.ErrBroadcastProviderUnavailable) {
+			status = http.StatusServiceUnavailable
+			code = "broadcast_provider_unavailable"
 		}
 		writeError(w, status, code, err.Error())
 		return

@@ -23,6 +23,7 @@ import {
   Webhook
 } from 'lucide-react';
 import { PublicFooter, PublicNavbar } from '@/components/layout/PublicNavbar';
+import { ChainIcon } from '@/components/ui/ChainIcon';
 import { fetchAuthMe } from '@/lib/api/client';
 import {
   Alert,
@@ -97,16 +98,16 @@ function MultiLangCodeBlock({
 }
 
 const TOC_ITEMS = [
-  { id: 'quickstart', label: 'Quick Start', icon: BookOpen, keywords: 'setup oauth wallet onboarding start' },
-  { id: 'architecture', label: 'Non-Custodial Architecture', icon: Lock, keywords: 'bip84 bip86 phantom xpub aes-256-gcm vault' },
+  { id: 'quickstart', label: 'Quick Start', icon: BookOpen, keywords: 'setup oauth wallet onboarding start solana bitcoin' },
+  { id: 'architecture', label: 'Non-Custodial Architecture', icon: Lock, keywords: 'bip84 bip86 slip-0010 ed25519 xpub solana aes-256-gcm vault' },
   { id: 'authentication', label: 'Authentication & API Keys', icon: KeyRound, keywords: 'headers bearer pk sk scopes idempotency' },
   { id: 'ip-allowlist', label: 'IP Allowlist & Rate Limits', icon: Globe, keywords: 'cidr ipv4 ipv6 fail closed rate limit' },
-  { id: 'invoices', label: 'Create Invoice & White-Label', icon: Code2, keywords: 'post invoices whitelabel hosted qr invoice_url status' },
-  { id: 'invoice-layout', label: 'Hosted Invoice Layout', icon: FileText, keywords: 'hosted checkout layout preview qr branding embed snap' },
+  { id: 'invoices', label: 'Create Invoice & White-Label', icon: Code2, keywords: 'post invoices btc sol usdc spl solana whitelabel hosted qr invoice_url status' },
+  { id: 'invoice-layout', label: 'Hosted Invoice Layout', icon: FileText, keywords: 'hosted checkout layout preview qr btc sol usdc branding embed snap' },
   { id: 'whitelabel-sse', label: 'Realtime Checkout SSE', icon: Radio, keywords: 'eventsource underpaid overpaid confirmations stream' },
-  { id: 'endpoints', label: 'REST API Reference', icon: Terminal, keywords: 'v1 transactions balance webhooks withdrawals' },
-  { id: 'webhooks', label: 'Webhooks & HMAC Verification', icon: Webhook, keywords: 'signature hmac sha256 replay retry events' },
-  { id: 'withdrawals', label: 'PSBT Withdrawals & Fees', icon: Wallet, keywords: 'psbt bip174 sighash dust 546 platform fee' },
+  { id: 'endpoints', label: 'REST API Reference', icon: Terminal, keywords: 'v1 transactions balance webhooks withdrawals solana' },
+  { id: 'webhooks', label: 'Webhooks & HMAC Verification', icon: Webhook, keywords: 'signature hmac sha256 replay retry events chain asset' },
+  { id: 'withdrawals', label: 'Withdrawals & Fees', icon: Wallet, keywords: 'psbt bip174 ed25519 solana sighash dust 546 platform fee' },
   { id: 'errors', label: 'Error Codes', icon: AlertTriangle, keywords: '400 401 403 404 409 422 429 500' }
 ];
 
@@ -124,56 +125,91 @@ const INVOICE_STATUSES = [
 
 const CREATE_INVOICE_TABS: SnippetTab[] = [
   {
-    id: 'curl',
-    label: 'cURL',
-    code: `curl -X POST https://your-gateway.example/v1/invoices \\
+    id: 'btc',
+    label: 'BTC (cURL)',
+    code: `curl -X POST https://zacrypt.com/v1/invoices \\
   -H "Content-Type: application/json" \\
-  -H "X-API-Key: $BTC_PK" \\
-  -H "X-API-Secret: $BTC_SK" \\
+  -H "X-API-Key: $ZACRYPT_PK" \\
+  -H "X-API-Secret: $ZACRYPT_SK" \\
   -H "Idempotency-Key: order-10001-create" \\
   -d '{
+    "chain": "bitcoin",
+    "asset": "BTC",
     "external_id": "ORDER-10001",
     "amount": "0.0025",
     "mode": "whitelabel",
     "white_label": true,
-    "description": "Order #10001",
     "script_type": "bip84"
+  }'`
+  },
+  {
+    id: 'sol',
+    label: 'SOL (cURL)',
+    code: `curl -X POST https://zacrypt.com/v1/invoices \\
+  -H "Content-Type: application/json" \\
+  -H "X-API-Key: $ZACRYPT_PK" \\
+  -H "X-API-Secret: $ZACRYPT_SK" \\
+  -H "Idempotency-Key: order-10002-create" \\
+  -d '{
+    "chain": "solana",
+    "asset": "SOL",
+    "external_id": "ORDER-10002",
+    "amount": "0.5",
+    "mode": "whitelabel",
+    "white_label": true
+  }'`
+  },
+  {
+    id: 'usdc',
+    label: 'USDC SPL (cURL)',
+    code: `curl -X POST https://zacrypt.com/v1/invoices \\
+  -H "Content-Type: application/json" \\
+  -H "X-API-Key: $ZACRYPT_PK" \\
+  -H "X-API-Secret: $ZACRYPT_SK" \\
+  -H "Idempotency-Key: order-10003-create" \\
+  -d '{
+    "chain": "solana",
+    "asset": "USDC",
+    "external_id": "ORDER-10003",
+    "amount": "25.00",
+    "mode": "invoice",
+    "description": "Pro Subscription"
   }'`
   },
   {
     id: 'ts',
     label: 'TypeScript',
-    code: `const res = await fetch('https://your-gateway.example/v1/invoices', {
+    code: `const res = await fetch('https://zacrypt.com/v1/invoices', {
   method: 'POST',
   headers: {
     'Content-Type': 'application/json',
-    'X-API-Key': process.env.BTC_PK!,
-    'X-API-Secret': process.env.BTC_SK!,
+    'X-API-Key': process.env.ZACRYPT_PK!,
+    'X-API-Secret': process.env.ZACRYPT_SK!,
     'Idempotency-Key': 'order-10001-create'
   },
   body: JSON.stringify({
+    chain: 'solana', // "bitcoin" (default) or "solana"
+    asset: 'USDC',   // "BTC" | "SOL" | "USDC"
     external_id: 'ORDER-10001',
-    amount: '0.0025',
+    amount: '25.00',
     mode: 'invoice', // "invoice" returns invoice_url; "whitelabel" returns qr
     description: 'Order #10001',
-    script_type: 'bip84',
-    success_url: 'https://merchant.example/orders/10001/paid',
-    cancel_url: 'https://merchant.example/orders/10001/cancel'
+    success_url: 'https://merchant.example/orders/10001/paid'
   })
 });
 
 const invoice = await res.json();
 // Mode "invoice": redirect customer to invoice.invoice_url
-// Mode "whitelabel": render QR from invoice.qr + invoice.btc_address`
+// Mode "whitelabel": render QR from invoice.qr (bitcoin: or solana: URI)`
   },
   {
     id: 'go',
     label: 'Go',
-    code: `payload := []byte(\`{"external_id":"ORDER-10001","amount":"0.0025","mode":"whitelabel","white_label":true,"script_type":"bip84"}\`)
-req, _ := http.NewRequest(http.MethodPost, "https://your-gateway.example/v1/invoices", bytes.NewReader(payload))
+    code: `payload := []byte(\`{"chain":"bitcoin","asset":"BTC","external_id":"ORDER-10001","amount":"0.0025","mode":"whitelabel","white_label":true,"script_type":"bip84"}\`)
+req, _ := http.NewRequest(http.MethodPost, "https://zacrypt.com/v1/invoices", bytes.NewReader(payload))
 req.Header.Set("Content-Type", "application/json")
-req.Header.Set("X-API-Key", os.Getenv("BTC_PK"))
-req.Header.Set("X-API-Secret", os.Getenv("BTC_SK"))
+req.Header.Set("X-API-Key", os.Getenv("ZACRYPT_PK"))
+req.Header.Set("X-API-Secret", os.Getenv("ZACRYPT_SK"))
 req.Header.Set("Idempotency-Key", "order-10001-create")
 
 resp, err := http.DefaultClient.Do(req)`
@@ -184,18 +220,19 @@ resp, err := http.DefaultClient.Do(req)`
     code: `import os, requests
 
 resp = requests.post(
-    "https://your-gateway.example/v1/invoices",
+    "https://zacrypt.com/v1/invoices",
     headers={
-        "X-API-Key": os.environ["BTC_PK"],
-        "X-API-Secret": os.environ["BTC_SK"],
-        "Idempotency-Key": "order-10001-create",
+        "X-API-Key": os.environ["ZACRYPT_PK"],
+        "X-API-Secret": os.environ["ZACRYPT_SK"],
+        "Idempotency-Key": "order-10002-create",
     },
     json={
-        "external_id": "ORDER-10001",
-        "amount": "0.0025",
+        "chain": "solana",
+        "asset": "SOL",
+        "external_id": "ORDER-10002",
+        "amount": "0.5",
         "mode": "whitelabel",
         "white_label": True,
-        "script_type": "bip84",
     },
     timeout=10,
 )
@@ -282,6 +319,7 @@ export default function DocsPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeId, setActiveId] = useState(TOC_ITEMS[0]!.id);
   const [previewState, setPreviewState] = useState<'pending' | 'underpaid' | 'confirmed' | 'overpaid'>('pending');
+  const [previewAsset, setPreviewAsset] = useState<'BTC' | 'SOL' | 'USDC'>('BTC');
   const { data: me } = useQuery({
     queryKey: ['auth-me'],
     queryFn: fetchAuthMe,
@@ -361,9 +399,8 @@ export default function DocsPage() {
                 Zacrypt Documentation
               </h1>
               <p className="text-sm sm:text-base text-[var(--fg-muted)] leading-relaxed">
-                Complete integration guide for non-custodial pure-BTC invoices, white-label JSON +
-                QR checkouts, real-time SSE streams, HMAC-SHA256 webhooks, and local PSBT
-                withdrawals.
+                Complete integration guide for non-custodial multi-chain invoices (BTC, SOL &amp; USDC SPL),
+                white-label JSON + QR checkouts, real-time SSE streams, HMAC-SHA256 webhooks, and local signing.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -444,7 +481,7 @@ export default function DocsPage() {
                   <CardHeader>
                     <CardTitle className="text-xl">1. Quick Start</CardTitle>
                     <CardDescription>
-                      Go from Google Sign-In to live non-custodial Bitcoin payments in four steps.
+                      Go from Google Sign-In to live non-custodial Bitcoin &amp; Solana payments in four steps.
                     </CardDescription>
                   </CardHeader>
                   <CardContent className="space-y-5 text-sm">
@@ -516,6 +553,14 @@ export default function DocsPage() {
                               <code className="font-mono">script_type: &quot;bip86&quot;</code>.
                             </td>
                           </tr>
+                          <tr>
+                            <td className="py-2.5 px-3 font-medium">Solana (SLIP-0010 Ed25519)</td>
+                            <td className="py-2.5 px-3 font-mono">Base58...</td>
+                            <td className="py-2.5 px-3 font-mono">m/44&apos;/501&apos;/0&apos;/0&apos;</td>
+                            <td className="py-2.5 px-3 text-[var(--fg-muted)]">
+                              Unified SOL &amp; USDC (SPL) receiving address derived from the same recovery phrase.
+                            </td>
+                          </tr>
                         </tbody>
                       </table>
                     </div>
@@ -542,9 +587,9 @@ export default function DocsPage() {
                         </div>
                         <ul className="space-y-1.5 text-[var(--fg-muted)] list-disc pl-4 leading-relaxed">
                           <li>CSPRNG entropy &amp; 12/24-word BIP39 mnemonic + optional passphrase.</li>
-                          <li>IndexedDB vault encrypted with PBKDF2-SHA256 + AES-256-GCM.</li>
-                          <li>Local BIP84 &amp; BIP86 key derivation verified against Phantom vectors.</li>
-                          <li>Independent PSBT inspection &amp; witness signing before broadcast.</li>
+                          <li>IndexedDB vault encrypted with PBKDF2-SHA256 + AES-256-GCM (1 Master Password).</li>
+                          <li>Local Bitcoin BIP84/BIP86 &amp; Solana SLIP-0010 Ed25519 key derivation.</li>
+                          <li>Independent local transaction signing (PSBT for BTC, Ed25519 for SOL) before broadcast.</li>
                         </ul>
                       </div>
 
@@ -553,10 +598,10 @@ export default function DocsPage() {
                           <Cpu className="h-4 w-4" /> Gateway Backend (Watch-Only)
                         </div>
                         <ul className="space-y-1.5 text-[var(--fg-muted)] list-disc pl-4 leading-relaxed">
-                          <li>Receives only account public xpub/tpub and public descriptors (<code className="font-mono">wpkh</code> + <code className="font-mono">tr</code>).</li>
-                          <li>Never receives, logs, or stores mnemonics, seeds, or <code className="font-mono">xprv</code>/<code className="font-mono">tprv</code>.</li>
-                          <li>Indexes mempool &amp; blocks via Bitcoin Core ZMQ + reorg rollback checks.</li>
-                          <li>Uses exact integer satoshi math (<code className="font-mono">BIGINT</code>) across ledger &amp; UTXOs.</li>
+                          <li>Receives only public xpub/descriptors (<code className="font-mono">wpkh</code> + <code className="font-mono">tr</code>) and Solana public addresses.</li>
+                          <li>Never receives, logs, or stores mnemonics, seeds, or private keys.</li>
+                          <li>Multi-provider real-time WebSocket indexing with automatic failover &amp; reconciliation.</li>
+                          <li>Exact integer accounting (<code className="font-mono">BIGINT</code>) in satoshis, lamports, and token base units.</li>
                         </ul>
                       </div>
                     </div>
@@ -682,8 +727,8 @@ Authorization: Bearer pk_live_...:sk_live_...`
                   <CardHeader>
                     <CardTitle className="text-xl">5. Create Invoice &amp; White-Label Modes</CardTitle>
                     <CardDescription>
-                      Pure BTC pricing with exact satoshi derivation in Hosted Invoice or Pure JSON
-                      White-Label mode.
+                      Create BTC, SOL, or USDC (SPL) invoices with exact integer accounting in Hosted Invoice
+                      or Pure JSON White-Label mode.
                     </CardDescription>
                   </CardHeader>
                   <CardContent className="space-y-5 text-xs">
@@ -720,11 +765,13 @@ Authorization: Bearer pk_live_...:sk_live_...`
                         </thead>
                         <tbody className="divide-y divide-[var(--border)]">
                           {[
-                            ['amount', 'string | number (required)', 'Exact BTC amount (e.g. "0.0025"), converted to integer satoshis server-side.'],
+                            ['chain', '"bitcoin" | "solana"', 'Target blockchain (defaults to "bitcoin" for backward compatibility).'],
+                            ['asset', '"BTC" | "SOL" | "USDC"', 'Asset code to invoice (USDC uses the trusted SPL mint for Solana).'],
+                            ['amount', 'string | number (required)', 'Exact decimal amount (e.g. "0.0025" BTC, "0.5" SOL, "25.00" USDC), converted to integer base units server-side.'],
                             ['external_id', 'string', 'Merchant order ID stored for reconciliation and webhook correlation.'],
-                            ['mode', '"invoice" | "whitelabel"', 'Controls whether invoice_url or BIP21 qr is returned (default "invoice").'],
+                            ['mode', '"invoice" | "whitelabel"', 'Controls whether invoice_url or payment qr URI is returned (default "invoice").'],
                             ['white_label', 'boolean', 'Shorthand flag to enable pure JSON white-label mode (returns qr).'],
-                            ['script_type', '"bip84" | "bip86"', 'Address derivation scheme: Native SegWit (bc1q...) or Taproot (bc1p...).'],
+                            ['script_type', '"bip84" | "bip86"', 'Bitcoin derivation scheme: Native SegWit (bc1q...) or Taproot (bc1p...).'],
                             ['success_url / cancel_url', 'https:// URL', 'Optional merchant redirect links validated against open/JS/private URL abuse.'],
                             ['metadata', 'object', 'Arbitrary key-value JSON attached to the invoice record.']
                           ].map(([field, type, desc]) => (
@@ -768,8 +815,49 @@ Authorization: Bearer pk_live_...:sk_live_...`
 }`
                         },
                         {
+                          id: 'sol-wl-resp',
+                          label: 'Solana White-Label (201)',
+                          code: `{
+  "id": "inv_sol_7a19e2c48f1b20d3",
+  "external_id": "ORDER-10002",
+  "mode": "whitelabel",
+  "chain": "solana",
+  "asset": "SOL",
+  "decimals": 9,
+  "amount": "0.500000000",
+  "expected_units": 500000000,
+  "received_units": 0,
+  "receiving_address": "9Cr8...eSeV",
+  "qr": "solana:9Cr8...eSeV?amount=0.500000000",
+  "status": "waiting_for_payment",
+  "expires_at": "2026-12-19T14:30:00Z",
+  "created_at": "2026-12-19T14:00:00Z"
+}`
+                        },
+                        {
+                          id: 'usdc-inv-resp',
+                          label: 'USDC Hosted Invoice (201)',
+                          code: `{
+  "id": "inv_sol_3f01c8b99d4a11e2",
+  "external_id": "ORDER-10003",
+  "mode": "invoice",
+  "chain": "solana",
+  "asset": "USDC",
+  "token_mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  "decimals": 6,
+  "amount": "25.000000",
+  "expected_units": 25000000,
+  "received_units": 0,
+  "receiving_address": "9Cr8...eSeV",
+  "invoice_url": "https://zacrypt.com/checkout/inv_sol_3f01c8b99d4a11e2",
+  "status": "waiting_for_payment",
+  "expires_at": "2026-12-19T14:30:00Z",
+  "created_at": "2026-12-19T14:00:00Z"
+}`
+                        },
+                        {
                           id: 'invoice-resp',
-                          label: 'Hosted Invoice JSON (201)',
+                          label: 'BTC Hosted Invoice (201)',
                           code: `{
   "id": "inv_9d9d2f3577e7fba95b7e",
   "external_id": "ORDER-10001",
@@ -779,7 +867,7 @@ Authorization: Bearer pk_live_...:sk_live_...`
   "required_sats": 250000,
   "btc_address": "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh",
   "script_type": "bip84",
-  "invoice_url": "https://your-gateway.example/checkout/inv_9d9d2f3577e7fba95b7e",
+  "invoice_url": "https://zacrypt.com/checkout/inv_9d9d2f3577e7fba95b7e",
   "expires_at": "2026-12-12T03:00:00Z",
   "created_at": "2026-12-12T02:45:00Z"
 }`
@@ -813,26 +901,48 @@ Authorization: Bearer pk_live_...:sk_live_...`
                           bentuk halaman pembayaran yang dilihat pelanggan (<code className="font-mono">/checkout/{'{id}'}</code>).
                         </CardDescription>
                       </div>
-                      <div className="w-48">
-                        <Select
-                          value={previewState}
-                          onValueChange={(v) =>
-                            setPreviewState(v as 'pending' | 'underpaid' | 'confirmed' | 'overpaid')
-                          }
-                        >
-                          <SelectTrigger
-                            aria-label="Preview invoice state"
-                            className="w-full rounded-lg border-[var(--border)] bg-[var(--bg)]"
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--bg)] p-0.5 text-xs">
+                          {(['BTC', 'SOL', 'USDC'] as const).map((a) => (
+                            <button
+                              key={a}
+                              type="button"
+                              onClick={() => setPreviewAsset(a)}
+                              className={cn(
+                                'inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium cursor-pointer transition-colors',
+                                previewAsset === a
+                                  ? a === 'BTC'
+                                    ? 'bg-[#F7931A] text-slate-950'
+                                    : 'bg-violet-500 text-white'
+                                  : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                              )}
+                            >
+                              <ChainIcon chain={a === 'BTC' ? 'bitcoin' : 'solana'} size="sm" />
+                              {a}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="w-44">
+                          <Select
+                            value={previewState}
+                            onValueChange={(v) =>
+                              setPreviewState(v as 'pending' | 'underpaid' | 'confirmed' | 'overpaid')
+                            }
                           >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent position="popper">
-                            <SelectItem value="pending">Preview: Pending</SelectItem>
-                            <SelectItem value="underpaid">Preview: Underpaid</SelectItem>
-                            <SelectItem value="confirmed">Preview: Confirmed</SelectItem>
-                            <SelectItem value="overpaid">Preview: Overpaid</SelectItem>
-                          </SelectContent>
-                        </Select>
+                            <SelectTrigger
+                              aria-label="Preview invoice state"
+                              className="w-full rounded-lg border-[var(--border)] bg-[var(--bg)]"
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent position="popper">
+                              <SelectItem value="pending">Preview: Pending</SelectItem>
+                              <SelectItem value="underpaid">Preview: Underpaid</SelectItem>
+                              <SelectItem value="confirmed">Preview: Confirmed</SelectItem>
+                              <SelectItem value="overpaid">Preview: Overpaid</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
                       </div>
                     </div>
                   </CardHeader>
@@ -899,10 +1009,18 @@ Authorization: Bearer pk_live_...:sk_live_...`
                         <div className="p-5 space-y-5">
                           <div className="text-center space-y-1">
                             <div className="text-3xl font-semibold tracking-tight tabular-nums text-[var(--fg)]">
-                              0.00100000 BTC
+                              {previewAsset === 'BTC'
+                                ? '0.00100000 BTC'
+                                : previewAsset === 'SOL'
+                                  ? '0.500000000 SOL'
+                                  : '25.000000 USDC'}
                             </div>
                             <div className="text-xs text-[var(--fg-muted)] tabular-nums">
-                              100,000 sats
+                              {previewAsset === 'BTC'
+                                ? '100,000 sats'
+                                : previewAsset === 'SOL'
+                                  ? 'Native SOL on Solana'
+                                  : 'SPL Token on Solana'}
                             </div>
                           </div>
 
@@ -966,9 +1084,15 @@ Authorization: Bearer pk_live_...:sk_live_...`
                           {(previewState === 'pending' || previewState === 'underpaid') && (
                             <div className="flex flex-col items-center space-y-3">
                               <QrCodeBox
-                                value={`bitcoin:bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh?amount=${
-                                  previewState === 'underpaid' ? '0.00060000' : '0.00100000'
-                                }`}
+                                value={
+                                  previewAsset === 'BTC'
+                                    ? `bitcoin:bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh?amount=${
+                                        previewState === 'underpaid' ? '0.00060000' : '0.00100000'
+                                      }`
+                                    : previewAsset === 'SOL'
+                                      ? 'solana:9Cr8111111111111111111111111111111111111eSeV?amount=0.500000000'
+                                      : 'solana:9Cr8111111111111111111111111111111111111eSeV?amount=25.000000&spl-token=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
+                                }
                                 size={160}
                               />
                               <div className="flex items-center gap-1.5 text-xs text-[var(--fg-muted)] tabular-nums">
@@ -995,15 +1119,23 @@ Authorization: Bearer pk_live_...:sk_live_...`
                           <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3.5 space-y-2">
                             <div className="flex items-center justify-between gap-2">
                               <span className="text-[11px] text-[var(--fg-muted)]">
-                                Unique Deposit Address (BIP84)
+                                {previewAsset === 'BTC'
+                                  ? 'Unique Deposit Address (BIP84)'
+                                  : `Solana Receiving Address (${previewAsset})`}
                               </span>
                               <CopyButton
-                                value="bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh"
+                                value={
+                                  previewAsset === 'BTC'
+                                    ? 'bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh'
+                                    : '9Cr8111111111111111111111111111111111111eSeV'
+                                }
                                 label="Copy Address"
                               />
                             </div>
                             <div className="font-mono text-xs break-all text-[var(--fg)]">
-                              bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh
+                              {previewAsset === 'BTC'
+                                ? 'bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh'
+                                : '9Cr8111111111111111111111111111111111111eSeV'}
                             </div>
                           </div>
 
@@ -1110,9 +1242,9 @@ stream.onmessage = (event) => {
                         </thead>
                         <tbody className="divide-y divide-[var(--border)]">
                           {[
-                            ['POST /v1/invoices', 'invoices:create', 'Create a hosted or white-label pure-BTC invoice.'],
-                            ['GET /v1/invoices', 'invoices:read', 'List up to 50 recent invoices (optional ?status= filter).'],
-                            ['GET /v1/invoices/{id}', 'invoices:read', 'Retrieve invoice state; add ?mode=whitelabel to include qr without invoice_url.'],
+                            ['POST /v1/invoices', 'invoices:create', 'Create a hosted or white-label BTC, SOL, or USDC (SPL) invoice.'],
+                            ['GET /v1/invoices', 'invoices:read', 'List recent invoices (optional ?chain=bitcoin|solana and ?status= filter).'],
+                            ['GET /v1/invoices/{id}', 'invoices:read', 'Retrieve BTC or Solana invoice state; add ?mode=whitelabel to include qr without invoice_url.'],
                             ['GET /v1/transactions', 'transactions:read', 'List incoming & outgoing on-chain/mempool transactions.'],
                             ['GET /v1/balance', 'balance:read', 'Fetch confirmed, unconfirmed, spendable, received, and withdrawn satoshis.'],
                             ['GET /v1/webhooks', 'webhooks:manage', 'List configured webhook endpoints (encrypted secrets are never exposed).'],
@@ -1188,7 +1320,11 @@ stream.onmessage = (event) => {
                     </div>
 
                     <p className="text-[var(--fg-muted)] leading-relaxed">
-                      Every delivery sends header{' '}
+                      Every delivery includes <code className="font-mono text-[var(--fg)]">chain</code>{' '}
+                      (<code className="font-mono">&quot;bitcoin&quot;</code> | <code className="font-mono">&quot;solana&quot;</code>),{' '}
+                      <code className="font-mono text-[var(--fg)]">asset</code>{' '}
+                      (<code className="font-mono">&quot;BTC&quot;</code> | <code className="font-mono">&quot;SOL&quot;</code> | <code className="font-mono">&quot;USDC&quot;</code>),
+                      and header{' '}
                       <code className="font-mono text-[var(--fg)]">
                         X-Zacrypt-Signature: t=&lt;unix_timestamp&gt;,v1=&lt;hex_hmac_sha256&gt;
                       </code>
@@ -1211,25 +1347,25 @@ stream.onmessage = (event) => {
               <section id="withdrawals" className="scroll-mt-20 space-y-4">
                 <Card>
                   <CardHeader>
-                    <CardTitle className="text-xl">10. Non-Custodial Withdrawals &amp; Platform Fees</CardTitle>
+                    <CardTitle className="text-xl">10. Non-Custodial Withdrawals &amp; Fees</CardTitle>
                     <CardDescription>
-                      Three-phase BIP174/BIP371 PSBT flow with strict client and server validation.
+                      Local browser signing for both Bitcoin (BIP174/BIP371 PSBT) and Solana (Ed25519).
                     </CardDescription>
                   </CardHeader>
                   <CardContent className="space-y-4 text-xs text-[var(--fg-muted)] leading-relaxed">
                     <div className="grid sm:grid-cols-3 gap-3">
                       {[
                         {
-                          title: 'Phase 1 · Prepare PSBT',
-                          desc: 'Server selects confirmed UTXOs, allocates a fresh internal change address, adds the platform fee output (when enabled), and builds an unsigned PSBT (15-minute TTL).'
+                          title: 'Phase 1 · Prepare / Fetch Blockhash',
+                          desc: 'For BTC, the server selects confirmed UTXOs and builds an unsigned PSBT (15-min TTL). For SOL, the browser fetches a finalized recent blockhash and estimated fee.'
                         },
                         {
-                          title: 'Phase 2 · Local Verification',
-                          desc: 'Browser verifies destination, exact satoshi amount, change address local derivation, witnessUtxo scripts, SIGHASH_ALL, and independent fee caps before signing.'
+                          title: 'Phase 2 · Local Verification & Sign',
+                          desc: 'Your browser independently validates destination, exact amount, change ownership, and fee caps before signing with the encrypted local vault (never leaving the browser).'
                         },
                         {
                           title: 'Phase 3 · Broadcast',
-                          desc: 'Signed transaction hex is verified output-by-output against the DB record, tested via testmempoolaccept, and broadcast via Bitcoin Core sendrawtransaction.'
+                          desc: 'The signed transaction is verified server-side and broadcast through the healthy active blockchain provider with automatic failover.'
                         }
                       ].map((p) => (
                         <div
@@ -1316,7 +1452,7 @@ stream.onmessage = (event) => {
                     <div className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface-muted)]/30 p-4">
                       <div className="flex items-center gap-2 text-xs text-[var(--fg-muted)]">
                         <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-                        Ready to accept non-custodial Bitcoin payments with real-time webhooks?
+                        Ready to accept non-custodial BTC, SOL &amp; USDC payments with real-time webhooks?
                       </div>
                       <Link href={dashboardHref}>
                         <Button size="sm">

@@ -13,6 +13,7 @@ import (
 
 type EventEnvelope struct {
 	Event      string         `json:"event"`
+	Chain      string         `json:"chain,omitempty"`
 	Network    string         `json:"network"`
 	MerchantID string         `json:"merchant_id,omitempty"`
 	WalletID   string         `json:"wallet_id,omitempty"`
@@ -20,6 +21,27 @@ type EventEnvelope struct {
 	Seq        int64          `json:"seq"`
 	Timestamp  string         `json:"timestamp"`
 	Data       map[string]any `json:"data"`
+}
+
+// merchantNetworkMatches pairs each Bitcoin network with its corresponding Solana cluster
+// so merchant dashboard WebSockets receive both BTC and SOL/USDC events while keeping
+// mainnet strictly isolated from test networks.
+func merchantNetworkMatches(subNet, evtNet string) bool {
+	if subNet == evtNet {
+		return true
+	}
+	switch subNet {
+	case "mainnet":
+		return evtNet == "mainnet-beta"
+	case "signet", "regtest":
+		return evtNet == "devnet"
+	case "mainnet-beta":
+		return evtNet == "mainnet"
+	case "devnet":
+		return evtNet == "signet" || evtNet == "regtest"
+	default:
+		return false
+	}
 }
 
 type clientSub struct {
@@ -152,7 +174,7 @@ func (h *Hub) Broadcast(evt EventEnvelope) {
 	defer h.mu.RUnlock()
 
 	for sub := range h.clients {
-		if sub.network != evt.Network {
+		if !merchantNetworkMatches(sub.network, evt.Network) {
 			continue
 		}
 		if evt.MerchantID != "" && sub.merchantID != "" && sub.merchantID != evt.MerchantID {
@@ -170,6 +192,7 @@ func (h *Hub) Broadcast(evt EventEnvelope) {
 	if evt.InvoiceID != "" {
 		publicEvt := EventEnvelope{
 			Event:     evt.Event,
+			Chain:     evt.Chain,
 			Network:   evt.Network,
 			InvoiceID: evt.InvoiceID,
 			Seq:       evt.Seq,

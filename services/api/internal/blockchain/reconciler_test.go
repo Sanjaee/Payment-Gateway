@@ -36,3 +36,17 @@ func TestReconcilerTriggerCoalescingAndTxConversion(t *testing.T) {
 		t.Fatalf("expected decoded scriptPubKey length 4, got %d", len(itx.Outputs[0].ScriptPubKey))
 	}
 }
+
+func TestCanonicalWalletTxEvent(t *testing.T) {
+	cases := map[string]string{
+		"mempool":    "wallet.transaction.detected",
+		"confirming": "wallet.transaction.confirming",
+		"confirmed":  "wallet.transaction.confirmed",
+		"replaced":   "wallet.transaction.replaced",
+	}
+	for status, want := range cases {
+		if got := canonicalWalletTxEvent(status); got != want {
+			t.Fatalf("canonicalWalletTxEvent(%q) = %q, want %q", status, got, want)
+		}
+	}
+}

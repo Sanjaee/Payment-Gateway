@@ -25,6 +25,7 @@ import type { WalletBalances, WalletSummary, WithdrawalRecord } from '@/lib/api/
 import { parseBtcStringToSats, validateBitcoinAddress } from '@/lib/bitcoin/address';
 import { signAndFinalizePsbt } from '@/lib/bitcoin/signer';
 import { listVaultMetadata } from '@/lib/bitcoin/vault';
+import { markTxNotified, toast } from '@/lib/stores/toastStore';
 import { useVaultStore } from '@/lib/stores/vaultStore';
 import { formatBtcFromSats, formatSats, shortHash } from '@/lib/utils';
 
@@ -347,6 +348,13 @@ export function WithdrawModal({
       setSlideDir('forward');
       setPrepared(null);
       setCompleted(broadcasted);
+      if (broadcasted.txid) {
+        markTxNotified(`btc:out:${broadcasted.txid}`);
+      }
+      toast({
+        title: 'BTC Sent',
+        description: `-${formatBtcFromSats(broadcasted.amount_sats)} BTC`
+      });
       await queryClient.invalidateQueries({ queryKey: ['withdrawals'] });
       await queryClient.invalidateQueries({ queryKey: ['wallet-me'] });
       await queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });

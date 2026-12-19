@@ -45,17 +45,17 @@ export default function LandingPage() {
             <div>
               <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface-muted)]/70 px-3 py-1 text-xs font-medium text-[var(--fg-muted)]">
                 <Sparkles className="h-3 w-3 text-[#F7931A]" />
-                Non-custodial Bitcoin payment infrastructure
+                Non-custodial Bitcoin &amp; Solana payment infrastructure
               </div>
 
               <h1 className="mt-6 text-4xl font-extrabold leading-tight tracking-tight sm:text-5xl lg:text-6xl">
-                Accept Bitcoin with{' '}
+                Accept BTC, SOL &amp; USDC with{' '}
                 <span className="text-[#F7931A]">zero custody</span> risk
               </h1>
 
               <p className="mt-6 max-w-xl text-base sm:text-lg leading-relaxed text-[var(--fg-muted)]">
-                White-label hosted checkouts or pure JSON APIs backed by Bitcoin Core, real-time
-                ZMQ tracking, watch-only BIP84/BIP86 derivation, and local browser PSBT signing.
+                White-label hosted checkouts or pure JSON APIs backed by multi-provider real-time
+                indexing, watch-only BIP84/BIP86 &amp; SLIP-0010 derivation, and local browser signing.
               </p>
 
               <div className="mt-8 flex flex-wrap items-center gap-3">
@@ -162,9 +162,9 @@ export default function LandingPage() {
         <section className="border-y border-[var(--border)] bg-[var(--surface-muted)]/40">
           <div className="mx-auto grid max-w-6xl grid-cols-2 gap-6 px-4 py-8 text-center sm:grid-cols-4">
             {[
-              { icon: Radio, title: 'Real-time', desc: 'ZMQ · WebSocket · SSE' },
+              { icon: Radio, title: 'Real-time', desc: 'Multi-provider · WS · SSE' },
               { icon: Lock, title: 'Zero Custody', desc: 'AES-256-GCM browser vault' },
-              { icon: Wallet, title: 'Exact Accounting', desc: 'Integer satoshi ledger' },
+              { icon: Wallet, title: 'Exact Accounting', desc: 'Integer sats & lamports' },
               { icon: Code2, title: 'White-Label API', desc: 'Hosted URL or JSON + QR' }
             ].map((s) => (
               <div key={s.title} className="flex flex-col items-center gap-1">
@@ -180,7 +180,7 @@ export default function LandingPage() {
         <section id="features" className="mx-auto max-w-6xl px-4 py-20 scroll-mt-16">
           <div className="mx-auto max-w-2xl text-center">
             <h2 className="text-3xl font-extrabold tracking-tight">
-              Everything you need to accept Bitcoin on your terms
+              Everything you need to accept Bitcoin &amp; Solana on your terms
             </h2>
             <p className="mt-3 text-sm sm:text-base text-[var(--fg-muted)]">
               Built for merchants and developers who want full sovereignty over keys, clean APIs,
@@ -196,13 +196,13 @@ export default function LandingPage() {
               },
               {
                 icon: KeyRound,
-                title: 'BIP84 & BIP86 Watch-Only',
-                desc: 'Derive unique Native SegWit and Taproot addresses per invoice from your public xpub—zero address reuse.'
+                title: 'Multi-Chain Watch-Only',
+                desc: 'Derive Bitcoin BIP84/BIP86 addresses and Solana SOL/USDC addresses from one local recovery phrase.'
               },
               {
                 icon: Wallet,
-                title: 'Local PSBT Signing',
-                desc: 'Spend confirmed UTXOs safely by signing BIP174/BIP371 PSBTs strictly inside browser memory.'
+                title: 'Local Signing Vault',
+                desc: 'Sign Bitcoin PSBTs and Solana Ed25519 transfers strictly inside encrypted browser memory.'
               },
               {
                 icon: Webhook,
@@ -234,8 +234,8 @@ export default function LandingPage() {
                 Live in three simple steps
               </h2>
               <p className="mt-3 text-sm sm:text-base text-[var(--fg-muted)]">
-                Connect your own Phantom-compatible wallet, create scoped API credentials, and
-                start settling pure Bitcoin payments.
+                Create one unified non-custodial vault, generate scoped API credentials, and start
+                settling BTC, SOL, and USDC payments.
               </p>
             </div>
 

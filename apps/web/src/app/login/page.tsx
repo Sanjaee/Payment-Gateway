@@ -168,7 +168,7 @@ export default function LoginPage() {
             className="mx-auto h-12 w-12 rounded-full object-contain shadow-lg"
           />
           <p className="text-sm text-[var(--fg-muted)]">
-            Non-custodial white-label Bitcoin payment infrastructure
+            Non-custodial white-label Bitcoin &amp; Solana payment infrastructure
           </p>
         </div>
 
@@ -179,7 +179,7 @@ export default function LoginPage() {
               {authCfg && <Badge tone="info">{authCfg.network.toUpperCase()}</Badge>}
             </div>
             <CardDescription>
-              Google Sign-In is only for platform authentication. Your Bitcoin keys are encrypted
+              Google Sign-In is only for platform authentication. Your Bitcoin &amp; Solana keys are encrypted
               separately in your browser vault.
             </CardDescription>
           </CardHeader>
@@ -305,7 +305,7 @@ export default function LoginPage() {
               </div>
               <p className="flex items-start gap-1.5">
                 <LockKeyhole className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#F7931A]" />
-                Your BIP39 recovery phrase is generated and encrypted strictly inside your browser. Only watch-only xpubs are shared with the gateway.
+                Your BIP39 recovery phrase is generated and encrypted strictly inside your browser. Only watch-only Bitcoin xpubs and Solana public addresses are shared with the gateway.
               </p>
             </div>
           </CardContent>

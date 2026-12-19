@@ -35,8 +35,9 @@ var (
 	ErrInsufficientFunds         = errors.New("insufficient confirmed funds")
 	ErrInvalidWithdrawal         = errors.New("invalid withdrawal request")
 	ErrInvalidSignedTx           = errors.New("invalid signed transaction")
-	ErrMempoolRejected           = errors.New("transaction rejected by Bitcoin Core mempool")
-	ErrTooManyPendingWithdrawals = errors.New("too many pending unsigned withdrawals; sign or cancel existing requests first")
+	ErrMempoolRejected              = errors.New("transaction rejected by Bitcoin Core mempool")
+	ErrBroadcastProviderUnavailable = errors.New("Bitcoin broadcast providers are temporarily unreachable or rate-limited. Please retry in a few seconds.")
+	ErrTooManyPendingWithdrawals    = errors.New("too many pending unsigned withdrawals; sign or cancel existing requests first")
 	ErrWithdrawalExpired         = errors.New("prepared withdrawal PSBT expired; please prepare a fresh withdrawal")
 )
 
@@ -678,7 +679,7 @@ func (s *Service) BroadcastSignedWithdrawal(
 		if errors.Is(err, provider.ErrMempoolRejected) {
 			return repository.WithdrawalRecord{}, fmt.Errorf("%w: %s", ErrMempoolRejected, err.Error())
 		}
-		return repository.WithdrawalRecord{}, fmt.Errorf("testmempoolaccept failed: %w", err)
+		return repository.WithdrawalRecord{}, ErrBroadcastProviderUnavailable
 	}
 	if !allowed {
 		return repository.WithdrawalRecord{}, fmt.Errorf("%w: %s", ErrMempoolRejected, rejectReason)
@@ -689,7 +690,7 @@ func (s *Service) BroadcastSignedWithdrawal(
 		if errors.Is(err, provider.ErrMempoolRejected) {
 			return repository.WithdrawalRecord{}, fmt.Errorf("%w: %s", ErrMempoolRejected, err.Error())
 		}
-		return repository.WithdrawalRecord{}, fmt.Errorf("sendrawtransaction failed: %w", err)
+		return repository.WithdrawalRecord{}, ErrBroadcastProviderUnavailable
 	}
 
 	// Record mempool tx immediately so balance/UTXO/transactions reflect pending spend before next block
@@ -730,6 +731,7 @@ func (s *Service) BroadcastSignedWithdrawal(
 
 	_ = s.repo.NotifyEvent(ctx, map[string]any{
 		"event":       "withdrawal.broadcast",
+		"chain":       "bitcoin",
 		"network":     s.network,
 		"merchant_id": merchantID.String(),
 		"wallet_id":   wd.WalletID.String(),
@@ -737,6 +739,8 @@ func (s *Service) BroadcastSignedWithdrawal(
 		"data": map[string]any{
 			"withdrawal_id": publicID,
 			"txid":          txid,
+			"direction":     "outgoing",
+			"amount_sats":   wd.AmountSats,
 			"status":        "broadcast",
 		},
 	})

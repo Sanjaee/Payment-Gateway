@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Controller, useForm } from 'react-hook-form';
@@ -8,8 +8,10 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { ExternalLink, FileText, Palette, Plus, Save } from 'lucide-react';
 import { DashboardShell } from '@/components/layout/DashboardShell';
+import { ChainIcon } from '@/components/ui/ChainIcon';
 import {
   Alert,
+  Badge,
   Button,
   Card,
   CardContent,
@@ -32,11 +34,74 @@ import {
 } from '@/components/ui/select';
 import { apiRequest } from '@/lib/api/client';
 import type { InvoiceRecord } from '@/lib/api/schemas';
-import { formatBtcFromSats, formatDateTime, formatSats, shortHash } from '@/lib/utils';
+import { cn, formatBtcFromSats, formatDateTime, formatSats, shortHash } from '@/lib/utils';
+
+type CreateAssetOption = 'BTC' | 'SOL' | 'USDC';
+
+export interface MultiChainInvoiceItem {
+  id: string;
+  id_public: string;
+  merchant_id: string;
+  external_id: string;
+  chain: 'bitcoin' | 'solana';
+  network: string;
+  asset: string;
+  token_mint?: string;
+  decimals: number;
+  expected_amount_units: number;
+  received_amount_units: number;
+  expected_amount: string;
+  receiving_address: string;
+  tx_id?: string;
+  status: string;
+  settlement_policy: string;
+  description?: string;
+  qr?: string;
+  invoice_url?: string;
+  expires_at: string;
+  confirmed_at?: string | null;
+  settled_at?: string | null;
+  created_at: string;
+}
+
+interface SolanaWalletsResp {
+  network: string;
+  active_wallet?: {
+    id: string;
+    label: string;
+    public_address: string;
+    network: string;
+  } | null;
+  wallets: Array<{
+    id: string;
+    label: string;
+    public_address: string;
+    network: string;
+  }>;
+}
+
+interface UnifiedInvoiceRow {
+  key: string;
+  public_id: string;
+  external_id: string;
+  chain: 'bitcoin' | 'solana';
+  asset: string;
+  network: string;
+  amount_label: string;
+  sub_label: string;
+  address: string;
+  status: string;
+  expires_at: string;
+  created_at: string;
+  invoice_url: string;
+  qr?: string;
+  btc?: InvoiceRecord;
+  sol?: MultiChainInvoiceItem;
+}
 
 const CreateInvoiceSchema = z.object({
   external_id: z.string().max(120).optional(),
-  amount: z.string().min(1, 'Amount (BTC) is required'),
+  amount: z.string().min(1, 'Amount is required'),
   description: z.string().max(300).optional(),
   script_type: z.enum(['bip84', 'bip86']),
   success_url: z.string().optional(),
@@ -60,20 +125,50 @@ interface BrandingResp {
   };
 }
 
+function formatSolUnits(units: number, decimals: number): string {
+  const safeDec = Math.max(0, Math.min(18, decimals || 9));
+  const neg = units < 0;
+  const abs = BigInt(Math.trunc(Math.abs(units)));
+  const scale = 10n ** BigInt(safeDec);
+  const whole = abs / scale;
+  const frac = (abs % scale).toString().padStart(safeDec, '0');
+  return `${neg ? '-' : ''}${whole}.${frac}`;
+}
+
 export default function InvoicesPage() {
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<'invoices' | 'branding'>('invoices');
+  const [selectedAsset, setSelectedAsset] = useState<CreateAssetOption>('BTC');
+  const [chainFilter, setChainFilter] = useState<'all' | 'bitcoin' | 'solana'>('all');
   const [statusFilter, setStatusFilter] = useState('');
-  const [selected, setSelected] = useState<InvoiceRecord | null>(null);
+  const [selectedRow, setSelectedRow] = useState<UnifiedInvoiceRow | null>(null);
   const [createErr, setCreateErr] = useState('');
 
-  const { data } = useQuery({
+  const { data: btcData } = useQuery({
     queryKey: ['invoices', statusFilter],
     queryFn: () =>
       apiRequest<{ invoices: InvoiceRecord[] }>(
         `/api/v1/invoices${statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : ''}`
       )
   });
+
+  const { data: solInvData } = useQuery({
+    queryKey: ['multichain-invoices', 'solana'],
+    queryFn: () =>
+      apiRequest<{ invoices: MultiChainInvoiceItem[] }>(
+        '/api/v1/multi-chain/invoices?chain=solana'
+      )
+  });
+
+  const { data: solWalletData } = useQuery({
+    queryKey: ['solana-wallets'],
+    queryFn: () => apiRequest<SolanaWalletsResp>('/api/v1/solana/wallets')
+  });
+
+  const activeSolWallet =
+    solWalletData?.active_wallet !== undefined
+      ? solWalletData.active_wallet
+      : (solWalletData?.wallets?.[0] ?? null);
 
   const { data: brandingData } = useQuery({
     queryKey: ['merchant-branding'],
@@ -115,6 +210,7 @@ export default function InvoicesPage() {
     register,
     handleSubmit,
     reset,
+    setValue,
     formState: { errors, isSubmitting }
   } = useForm<CreateInvoiceForm>({
     resolver: zodResolver(CreateInvoiceSchema),
@@ -125,22 +221,94 @@ export default function InvoicesPage() {
     }
   });
 
+  const handleAssetChange = (asset: CreateAssetOption) => {
+    setSelectedAsset(asset);
+    setCreateErr('');
+    if (asset === 'BTC') setValue('amount', '0.001');
+    else if (asset === 'SOL') setValue('amount', '0.1');
+    else setValue('amount', '10.00');
+  };
+
+  const getCheckoutUrl = (publicId: string, provided?: string) => {
+    if (provided) return provided;
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+    return `${origin}/checkout/${publicId}`;
+  };
+
   const onSubmit = async (values: CreateInvoiceForm) => {
     setCreateErr('');
     try {
-      const res = await apiRequest<{ invoice: InvoiceRecord }>('/api/v1/invoices', {
-        method: 'POST',
-        body: JSON.stringify(values)
-      });
-      reset({
-        amount: '',
-        script_type: values.script_type,
-        description: '',
-        external_id: ''
-      });
-      await queryClient.invalidateQueries({ queryKey: ['invoices'] });
-      await queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
-      setSelected(res.invoice);
+      if (selectedAsset === 'BTC') {
+        const res = await apiRequest<{ invoice: InvoiceRecord }>('/api/v1/invoices', {
+          method: 'POST',
+          body: JSON.stringify(values)
+        });
+        reset({
+          amount: '',
+          script_type: values.script_type,
+          description: '',
+          external_id: ''
+        });
+        await queryClient.invalidateQueries({ queryKey: ['invoices'] });
+        await queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
+        const inv = res.invoice;
+        setSelectedRow({
+          key: `btc-${inv.id}`,
+          public_id: inv.public_id,
+          external_id: inv.external_id,
+          chain: 'bitcoin',
+          asset: 'BTC',
+          network: inv.network,
+          amount_label: `${inv.btc_amount} BTC`,
+          sub_label: `${formatSats(inv.required_sats)} sats`,
+          address: inv.deposit_address,
+          status: inv.status,
+          expires_at: inv.expires_at,
+          created_at: inv.created_at,
+          invoice_url: getCheckoutUrl(inv.public_id, inv.invoice_url),
+          qr: inv.qr,
+          btc: inv
+        });
+      } else {
+        const res = await apiRequest<{ invoice: MultiChainInvoiceItem }>('/api/v1/invoices', {
+          method: 'POST',
+          body: JSON.stringify({
+            chain: 'solana',
+            asset: selectedAsset,
+            amount: values.amount,
+            external_id: values.external_id,
+            description: values.description,
+            success_url: values.success_url,
+            cancel_url: values.cancel_url
+          })
+        });
+        reset({
+          amount: '',
+          script_type: values.script_type,
+          description: '',
+          external_id: ''
+        });
+        await queryClient.invalidateQueries({ queryKey: ['multichain-invoices'] });
+        await queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
+        const inv = res.invoice;
+        setSelectedRow({
+          key: `sol-${inv.id}`,
+          public_id: inv.id_public,
+          external_id: inv.external_id,
+          chain: 'solana',
+          asset: inv.asset,
+          network: inv.network,
+          amount_label: `${inv.expected_amount} ${inv.asset}`,
+          sub_label: `Solana ${inv.network.toUpperCase()}`,
+          address: inv.receiving_address,
+          status: inv.status,
+          expires_at: inv.expires_at,
+          created_at: inv.created_at,
+          invoice_url: getCheckoutUrl(inv.id_public, inv.invoice_url),
+          qr: inv.qr,
+          sol: inv
+        });
+      }
     } catch (err) {
       setCreateErr(err instanceof Error ? err.message : 'Failed to create invoice');
     }
@@ -162,11 +330,49 @@ export default function InvoicesPage() {
     }
   };
 
-  const getInvoiceUrl = (inv: InvoiceRecord) => {
-    if (inv.invoice_url) return inv.invoice_url;
-    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
-    return `${origin}/checkout/${inv.public_id}`;
-  };
+  const unifiedRows = useMemo<UnifiedInvoiceRow[]>(() => {
+    const btcRows: UnifiedInvoiceRow[] = (btcData?.invoices ?? []).map((inv) => ({
+      key: `btc-${inv.id}`,
+      public_id: inv.public_id,
+      external_id: inv.external_id,
+      chain: 'bitcoin',
+      asset: 'BTC',
+      network: inv.network,
+      amount_label: `${inv.btc_amount} BTC`,
+      sub_label: `${formatSats(inv.required_sats)} sats`,
+      address: inv.deposit_address,
+      status: inv.status,
+      expires_at: inv.expires_at,
+      created_at: inv.created_at,
+      invoice_url: getCheckoutUrl(inv.public_id, inv.invoice_url),
+      qr: inv.qr,
+      btc: inv
+    }));
+
+    const solRows: UnifiedInvoiceRow[] = (solInvData?.invoices ?? [])
+      .filter((inv) => !statusFilter || inv.status.toLowerCase() === statusFilter.toLowerCase())
+      .map((inv) => ({
+        key: `sol-${inv.id}`,
+        public_id: inv.id_public,
+        external_id: inv.external_id,
+        chain: 'solana',
+        asset: inv.asset,
+        network: inv.network,
+        amount_label: `${inv.expected_amount} ${inv.asset}`,
+        sub_label: inv.asset === 'USDC' ? 'SPL Token' : 'Native SOL',
+        address: inv.receiving_address,
+        status: inv.status,
+        expires_at: inv.expires_at,
+        created_at: inv.created_at,
+        invoice_url: getCheckoutUrl(inv.id_public, inv.invoice_url),
+        qr: inv.qr,
+        sol: inv
+      }));
+
+    return [...btcRows, ...solRows]
+      .filter((row) => chainFilter === 'all' || row.chain === chainFilter)
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+  }, [btcData?.invoices, solInvData?.invoices, chainFilter, statusFilter]);
 
   return (
     <DashboardShell>
@@ -175,7 +381,7 @@ export default function InvoicesPage() {
           <div>
             <h1 className="text-2xl font-bold tracking-tight">Invoices</h1>
             <p className="text-xs text-[var(--fg-muted)]">
-              Create pure-BTC invoices with hosted <span className="font-mono">/checkout/{'{id}'}</span> pages and customize invoice branding settings.
+              Create Bitcoin (BTC), Solana (SOL), and USDC (SPL) invoices with hosted <span className="font-mono">/checkout/{'{id}'}</span> pages and customize invoice branding settings.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
@@ -215,9 +421,11 @@ export default function InvoicesPage() {
                   <SelectContent position="popper">
                     <SelectItem value="all">All Statuses</SelectItem>
                     <SelectItem value="pending">Pending</SelectItem>
+                    <SelectItem value="waiting_for_payment">Waiting Payment</SelectItem>
                     <SelectItem value="detected">Detected</SelectItem>
                     <SelectItem value="confirming">Confirming</SelectItem>
                     <SelectItem value="confirmed">Confirmed</SelectItem>
+                    <SelectItem value="settled">Settled</SelectItem>
                     <SelectItem value="underpaid">Underpaid</SelectItem>
                     <SelectItem value="overpaid">Overpaid</SelectItem>
                     <SelectItem value="expired">Expired</SelectItem>
@@ -233,17 +441,53 @@ export default function InvoicesPage() {
           <>
             <Card>
               <CardHeader>
-                <CardTitle>Create Payment Invoice</CardTitle>
-                <CardDescription>
-                  Generates a hosted invoice link (<span className="font-mono">/checkout/{'{id}'}</span>) with a unique HD deposit address.
-                </CardDescription>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <CardTitle>Create Payment Invoice</CardTitle>
+                    <CardDescription>
+                      Generates a hosted invoice link (<span className="font-mono">/checkout/{'{id}'}</span>) for BTC, SOL, or USDC (SPL).
+                    </CardDescription>
+                  </div>
+                  <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--bg)] p-0.5">
+                    {(['BTC', 'SOL', 'USDC'] as CreateAssetOption[]).map((asset) => {
+                      const active = selectedAsset === asset;
+                      return (
+                        <button
+                          key={asset}
+                          type="button"
+                          data-testid={`invoice-asset-${asset.toLowerCase()}`}
+                          onClick={() => handleAssetChange(asset)}
+                          className={cn(
+                            'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer',
+                            active
+                              ? asset === 'BTC'
+                                ? 'bg-[#F7931A] text-slate-950'
+                                : 'bg-violet-500 text-white'
+                              : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                          )}
+                        >
+                          <ChainIcon chain={asset === 'BTC' ? 'bitcoin' : 'solana'} size="sm" />
+                          {asset === 'BTC' ? 'Bitcoin (BTC)' : asset === 'SOL' ? 'Solana (SOL)' : 'USDC (SPL)'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </CardHeader>
               <CardContent>
                 {createErr && <Alert tone="danger" className="mb-4">{createErr}</Alert>}
+                {selectedAsset !== 'BTC' && !activeSolWallet && (
+                  <Alert tone="warning" className="mb-4">
+                    Solana watch-only address is not paired yet. Unlock your Master Vault in the sidebar or open <strong>Deposit</strong> under the <strong>SOL</strong> tab on Overview first.
+                  </Alert>
+                )}
                 <form onSubmit={handleSubmit(onSubmit)} className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   <div>
-                    <Label>Amount (BTC)</Label>
-                    <Input {...register('amount')} placeholder="0.00100000" />
+                    <Label>Amount ({selectedAsset})</Label>
+                    <Input
+                      {...register('amount')}
+                      placeholder={selectedAsset === 'BTC' ? '0.00100000' : selectedAsset === 'SOL' ? '0.500000000' : '25.00'}
+                    />
                     {errors.amount && (
                       <p className="text-[11px] text-red-400 mt-1">{errors.amount.message}</p>
                     )}
@@ -252,24 +496,39 @@ export default function InvoicesPage() {
                     <Label>External Order ID</Label>
                     <Input {...register('external_id')} placeholder="ORDER-10001" />
                   </div>
-                  <div>
-                    <Label>Address Type</Label>
-                    <Controller
-                      control={control}
-                      name="script_type"
-                      render={({ field }) => (
-                        <Select value={field.value} onValueChange={field.onChange}>
-                          <SelectTrigger className="w-full rounded-lg border-[var(--border)] bg-[var(--bg)]">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent position="popper">
-                            <SelectItem value="bip84">BIP84 Native SegWit</SelectItem>
-                            <SelectItem value="bip86">BIP86 Taproot</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      )}
-                    />
-                  </div>
+                  {selectedAsset === 'BTC' ? (
+                    <div>
+                      <Label>Address Type</Label>
+                      <Controller
+                        control={control}
+                        name="script_type"
+                        render={({ field }) => (
+                          <Select value={field.value} onValueChange={field.onChange}>
+                            <SelectTrigger className="w-full rounded-lg border-[var(--border)] bg-[var(--bg)]">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent position="popper">
+                              <SelectItem value="bip84">BIP84 Native SegWit</SelectItem>
+                              <SelectItem value="bip86">BIP86 Taproot</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        )}
+                      />
+                    </div>
+                  ) : (
+                    <div>
+                      <Label>Receiving Solana Address</Label>
+                      <Input
+                        disabled
+                        value={
+                          activeSolWallet
+                            ? shortHash(activeSolWallet.public_address, 8, 6)
+                            : 'Unlock vault to activate'
+                        }
+                      />
+                    </div>
+                  )}
+                  <div className="hidden lg:block" />
                   <div className="sm:col-span-2">
                     <Label>Description</Label>
                     <Input {...register('description')} placeholder="Order Payment" />
@@ -279,8 +538,13 @@ export default function InvoicesPage() {
                     <Input {...register('success_url')} placeholder="https://merchant.com/success" />
                   </div>
                   <div className="flex items-end">
-                    <Button type="submit" className="w-full" disabled={isSubmitting}>
-                      <Plus className="h-4 w-4" /> {isSubmitting ? 'Creating...' : 'Create Invoice'}
+                    <Button
+                      type="submit"
+                      className="w-full"
+                      disabled={isSubmitting || (selectedAsset !== 'BTC' && !activeSolWallet)}
+                    >
+                      <Plus className="h-4 w-4" />{' '}
+                      {isSubmitting ? 'Creating...' : `Create ${selectedAsset} Invoice`}
                     </Button>
                   </div>
                 </form>
@@ -288,8 +552,29 @@ export default function InvoicesPage() {
             </Card>
 
             <Card>
-              <CardHeader>
+              <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-3">
                 <CardTitle>Invoice History</CardTitle>
+                <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--bg)] p-0.5 text-xs">
+                  {([
+                    { id: 'all', label: 'All' },
+                    { id: 'bitcoin', label: 'BTC' },
+                    { id: 'solana', label: 'SOL / USDC' }
+                  ] as const).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setChainFilter(f.id)}
+                      className={cn(
+                        'rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer',
+                        chainFilter === f.id
+                          ? 'bg-[var(--surface-muted)] text-[var(--fg)]'
+                          : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                      )}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
               </CardHeader>
               <CardContent>
                 <div className="overflow-x-auto">
@@ -297,8 +582,9 @@ export default function InvoicesPage() {
                     <thead>
                       <tr className="border-b border-[var(--border)] text-left text-[var(--fg-muted)]">
                         <th className="py-2.5 pr-4">Invoice ID</th>
+                        <th className="py-2.5 pr-4">Chain / Asset</th>
                         <th className="py-2.5 pr-4">External ID</th>
-                        <th className="py-2.5 pr-4">BTC / Sats</th>
+                        <th className="py-2.5 pr-4">Amount</th>
                         <th className="py-2.5 pr-4">Deposit Address</th>
                         <th className="py-2.5 pr-4">Status</th>
                         <th className="py-2.5 pr-4">Expires</th>
@@ -306,31 +592,38 @@ export default function InvoicesPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border)]">
-                      {(data?.invoices ?? []).map((inv) => (
-                        <tr key={inv.id} className="hover:bg-[var(--surface-muted)]/40">
+                      {unifiedRows.map((row) => (
+                        <tr key={row.key} className="hover:bg-[var(--surface-muted)]/40">
                           <td className="py-2.5 pr-4 font-mono">
                             <button
                               type="button"
-                              onClick={() => setSelected(inv)}
+                              onClick={() => setSelectedRow(row)}
                               className="text-[#F7931A] hover:underline cursor-pointer"
                             >
-                              {inv.public_id}
+                              {row.public_id}
                             </button>
                           </td>
-                          <td className="py-2.5 pr-4">{inv.external_id || '—'}</td>
-                          <td className="py-2.5 pr-4 font-medium tabular-nums">
-                            {inv.btc_amount} ({formatSats(inv.required_sats)})
-                          </td>
-                          <td className="py-2.5 pr-4 font-mono">{shortHash(inv.deposit_address, 10, 8)}</td>
                           <td className="py-2.5 pr-4">
-                            <StatusBadge status={inv.status} />
+                            <span className="inline-flex items-center gap-1.5 font-medium">
+                              <ChainIcon chain={row.chain} size="sm" />
+                              {row.asset}
+                            </span>
+                          </td>
+                          <td className="py-2.5 pr-4">{row.external_id || '—'}</td>
+                          <td className="py-2.5 pr-4 font-medium tabular-nums">
+                            <div>{row.amount_label}</div>
+                            <div className="text-[10px] text-[var(--fg-muted)]">{row.sub_label}</div>
+                          </td>
+                          <td className="py-2.5 pr-4 font-mono">{shortHash(row.address, 10, 8)}</td>
+                          <td className="py-2.5 pr-4">
+                            <StatusBadge status={row.status} />
                           </td>
                           <td className="py-2.5 pr-4 text-[var(--fg-muted)]">
-                            {formatDateTime(inv.expires_at)}
+                            {formatDateTime(row.expires_at)}
                           </td>
                           <td className="py-2.5">
                             <Link
-                              href={`/checkout/${inv.public_id}`}
+                              href={`/checkout/${row.public_id}`}
                               target="_blank"
                               className="inline-flex items-center gap-1 text-[#F7931A] hover:underline"
                             >
@@ -341,7 +634,7 @@ export default function InvoicesPage() {
                       ))}
                     </tbody>
                   </table>
-                  {(data?.invoices ?? []).length === 0 && (
+                  {unifiedRows.length === 0 && (
                     <div className="py-8 text-center text-xs text-[var(--fg-muted)]">
                       No invoices match the current filter.
                     </div>
@@ -355,7 +648,7 @@ export default function InvoicesPage() {
             <Card>
               <CardHeader>
                 <CardTitle>Invoice &amp; Settlement Settings</CardTitle>
-                <CardDescription>Applied immediately to all hosted `/checkout/{'{invoice_id}'}` invoice pages.</CardDescription>
+                <CardDescription>Applied immediately to all hosted <span className="font-mono">/checkout/{'{invoice_id}'}</span> invoice pages across BTC, SOL, and USDC.</CardDescription>
               </CardHeader>
               <CardContent>
                 {brandingSaved && <Alert tone="success" className="mb-4">Invoice branding settings saved.</Alert>}
@@ -410,11 +703,11 @@ export default function InvoicesPage() {
 
                   <div className="grid sm:grid-cols-3 gap-3">
                     <div>
-                      <Label>Settlement Currency</Label>
-                      <Input value="BTC (Pure Bitcoin)" disabled />
+                      <Label>Supported Assets</Label>
+                      <Input value="BTC · SOL · USDC" disabled />
                     </div>
                     <div>
-                      <Label>Required Confs (1-12)</Label>
+                      <Label>BTC Confs (1-12)</Label>
                       <Input
                         type="number"
                         min={1}
@@ -449,7 +742,7 @@ export default function InvoicesPage() {
             <Card className="overflow-hidden">
               <CardHeader>
                 <CardTitle>Live Invoice Preview</CardTitle>
-                <CardDescription>Preview how customers see your hosted BTC invoice page</CardDescription>
+                <CardDescription>Preview how customers see your hosted multi-chain invoice page</CardDescription>
               </CardHeader>
               <CardContent>
                 <div
@@ -470,7 +763,7 @@ export default function InvoicesPage() {
                     )}
                     <div>
                       <div className="font-semibold text-sm">{brandingForm.display_name || 'Your Store'}</div>
-                      <div className="text-xs text-[var(--fg-muted)]">Order Payment</div>
+                      <div className="text-xs text-[var(--fg-muted)]">BTC · SOL · USDC Checkout</div>
                     </div>
                   </div>
                   <div className="text-center space-y-2 py-2">
@@ -479,7 +772,7 @@ export default function InvoicesPage() {
                       50,000 sats • {brandingForm.required_confirmations} confirmation(s)
                     </div>
                     <div className="pt-2">
-                      <QrCodeBox value="bitcoin:bcrt1qexampleaddress?amount=0.00050000" size={120} />
+                      <QrCodeBox value="bitcoin:bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh?amount=0.00050000" size={120} />
                     </div>
                   </div>
                 </div>
@@ -489,68 +782,89 @@ export default function InvoicesPage() {
         )}
 
         <Modal
-          open={Boolean(selected)}
-          onClose={() => setSelected(null)}
-          title={selected ? `Invoice ${selected.public_id}` : 'Invoice'}
+          open={Boolean(selectedRow)}
+          onClose={() => setSelectedRow(null)}
+          title={selectedRow ? `Invoice ${selectedRow.public_id}` : 'Invoice'}
         >
-          {selected && (
+          {selectedRow && (
             <div className="space-y-3 text-xs">
               <div className="flex items-center justify-between">
+                <span className="text-[var(--fg-muted)]">Asset &amp; Network</span>
+                <Badge tone={selectedRow.chain === 'bitcoin' ? 'bitcoin' : 'info'}>
+                  <ChainIcon chain={selectedRow.chain} size="sm" />
+                  {selectedRow.asset} · {selectedRow.network.toUpperCase()}
+                </Badge>
+              </div>
+              <div className="flex items-center justify-between">
                 <span className="text-[var(--fg-muted)]">Status</span>
-                <StatusBadge status={selected.status} />
+                <StatusBadge status={selectedRow.status} />
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-[var(--fg-muted)]">Required BTC</span>
+                <span className="text-[var(--fg-muted)]">Required</span>
                 <span className="font-semibold tracking-tight tabular-nums">
-                  {selected.btc_amount} BTC ({formatSats(selected.required_sats)} sats)
+                  {selectedRow.amount_label}
+                  {selectedRow.btc ? ` (${formatSats(selectedRow.btc.required_sats)} sats)` : ''}
                 </span>
               </div>
-              <div className="flex items-center justify-between">
-                <span className="text-[var(--fg-muted)]">Received</span>
-                <span className="font-semibold tracking-tight tabular-nums text-emerald-400">
-                  {selected.received_btc ?? formatBtcFromSats(selected.received_sats)} BTC ({formatSats(selected.received_sats)} sats)
-                </span>
-              </div>
-              {(() => {
-                const rem = selected.remaining_sats ?? Math.max(0, selected.required_sats - selected.received_sats);
-                const over = selected.overpaid_sats ?? Math.max(0, selected.received_sats - selected.required_sats);
-                if (rem > 0 && selected.received_sats > 0) {
-                  return (
-                    <div className="flex items-center justify-between text-amber-300">
-                      <span>Remaining (Underpaid)</span>
-                      <span className="font-semibold tracking-tight tabular-nums">
-                        {selected.remaining_btc ?? formatBtcFromSats(rem)} BTC ({formatSats(rem)} sats)
-                      </span>
-                    </div>
-                  );
-                }
-                if (over > 0) {
-                  return (
-                    <div className="flex items-center justify-between text-amber-300">
-                      <span>Overpaid Excess</span>
-                      <span className="font-semibold tracking-tight tabular-nums">
-                        +{selected.overpaid_btc ?? formatBtcFromSats(over)} BTC (+{formatSats(over)} sats)
-                      </span>
-                    </div>
-                  );
-                }
-                return null;
-              })()}
+              {selectedRow.btc ? (
+                <>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[var(--fg-muted)]">Received</span>
+                    <span className="font-semibold tracking-tight tabular-nums text-emerald-400">
+                      {selectedRow.btc.received_btc ?? formatBtcFromSats(selectedRow.btc.received_sats)} BTC ({formatSats(selectedRow.btc.received_sats)} sats)
+                    </span>
+                  </div>
+                  {(() => {
+                    const b = selectedRow.btc;
+                    const rem = b.remaining_sats ?? Math.max(0, b.required_sats - b.received_sats);
+                    const over = b.overpaid_sats ?? Math.max(0, b.received_sats - b.required_sats);
+                    if (rem > 0 && b.received_sats > 0) {
+                      return (
+                        <div className="flex items-center justify-between text-amber-300">
+                          <span>Remaining (Underpaid)</span>
+                          <span className="font-semibold tracking-tight tabular-nums">
+                            {b.remaining_btc ?? formatBtcFromSats(rem)} BTC ({formatSats(rem)} sats)
+                          </span>
+                        </div>
+                      );
+                    }
+                    if (over > 0) {
+                      return (
+                        <div className="flex items-center justify-between text-amber-300">
+                          <span>Overpaid Excess</span>
+                          <span className="font-semibold tracking-tight tabular-nums">
+                            +{b.overpaid_btc ?? formatBtcFromSats(over)} BTC (+{formatSats(over)} sats)
+                          </span>
+                        </div>
+                      );
+                    }
+                    return null;
+                  })()}
+                </>
+              ) : selectedRow.sol ? (
+                <div className="flex items-center justify-between">
+                  <span className="text-[var(--fg-muted)]">Received</span>
+                  <span className="font-semibold tracking-tight tabular-nums text-emerald-400">
+                    {formatSolUnits(selectedRow.sol.received_amount_units, selectedRow.sol.decimals)} {selectedRow.sol.asset}
+                  </span>
+                </div>
+              ) : null}
+
               <div className="rounded-lg border border-[var(--border)] bg-[var(--bg)] p-3 space-y-1.5">
                 <div className="flex items-center justify-between text-[var(--fg-muted)]">
                   <span>Invoice Link</span>
-                  <CopyButton value={getInvoiceUrl(selected)} label="Copy Link" />
+                  <CopyButton value={selectedRow.invoice_url} label="Copy Link" />
                 </div>
                 <Link
-                  href={`/checkout/${selected.public_id}`}
+                  href={`/checkout/${selectedRow.public_id}`}
                   target="_blank"
                   className="block font-mono break-all text-[#F7931A] hover:underline"
                 >
-                  {getInvoiceUrl(selected)}
+                  {selectedRow.invoice_url}
                 </Link>
               </div>
               <div className="flex justify-end gap-2 pt-2">
-                <Link href={`/checkout/${selected.public_id}`} target="_blank">
+                <Link href={`/checkout/${selectedRow.public_id}`} target="_blank">
                   <Button type="button" size="sm">
                     Open Invoice <ExternalLink className="h-3.5 w-3.5" />
                   </Button>

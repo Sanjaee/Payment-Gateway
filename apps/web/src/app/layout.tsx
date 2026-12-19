@@ -7,9 +7,9 @@ const inter = Inter({ subsets: ['latin'], variable: '--font-inter' });
 const mono = JetBrains_Mono({ subsets: ['latin'], variable: '--font-jetbrains-mono' });
 
 export const metadata: Metadata = {
-  title: 'Zacrypt — Non-Custodial Bitcoin Payment Infrastructure',
+  title: 'Zacrypt — Non-Custodial Bitcoin & Solana Payment Infrastructure',
   description:
-    'White-label non-custodial Bitcoin payment gateway with BIP84/BIP86 Phantom compatibility, PSBT withdrawals, real-time ZMQ tracking, and verifiable webhooks.',
+    'White-label non-custodial multi-chain payment gateway supporting Bitcoin (BTC), Solana (SOL), and USDC (SPL) with local signing, real-time tracking, and verifiable webhooks.',
   icons: {
     icon: '/logo.png',
     shortcut: '/logo.png',

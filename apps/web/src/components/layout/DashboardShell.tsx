@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import { apiRequest, fetchAuthMe, setCSRFToken } from '@/lib/api/client';
 import { connectGatewayWebSocket } from '@/lib/api/ws';
-import { toast } from '@/lib/stores/toastStore';
+import { markTxNotified, toast, wasTxRecentlyNotified } from '@/lib/stores/toastStore';
 import { useThemeStore } from '@/lib/stores/themeStore';
 import { useVaultStore } from '@/lib/stores/vaultStore';
 import { autoRegisterSolanaFromSeed } from '@/lib/wallet/wallet-manager';
@@ -53,8 +53,6 @@ const ADMIN_NAV_ITEMS = [
   { href: '/users', label: 'All Users', icon: Users },
   { href: '/platform-fees', label: 'Platform Fees', icon: Coins }
 ];
-
-const notifiedIncomingTxids = new Set<string>();
 
 export function DashboardShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -96,28 +94,37 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!me?.has_wallet) return;
+    const invalidateAll = () => {
+      void queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
+      void queryClient.invalidateQueries({ queryKey: ['wallet-me'] });
+      void queryClient.invalidateQueries({ queryKey: ['solana-wallets'] });
+      void queryClient.invalidateQueries({ queryKey: ['invoices'] });
+      void queryClient.invalidateQueries({ queryKey: ['multichain-invoices'] });
+      void queryClient.invalidateQueries({ queryKey: ['transactions'] });
+      void queryClient.invalidateQueries({ queryKey: ['withdrawals'] });
+    };
+    const isBtcTxEvent = (eventName: string) =>
+      eventName === 'wallet.transaction.detected' ||
+      eventName === 'wallet.transaction.confirming' ||
+      eventName === 'wallet.transaction.confirmed' ||
+      eventName === 'wallet.tx_mempool' ||
+      eventName === 'wallet.tx_confirming' ||
+      eventName === 'wallet.tx_confirmed';
+
     const disconnect = connectGatewayWebSocket({
       onStatusChange: (connected) => {
         setWsConnected(connected);
         if (connected) {
-          void queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
-          void queryClient.invalidateQueries({ queryKey: ['invoices'] });
-          void queryClient.invalidateQueries({ queryKey: ['transactions'] });
-          void queryClient.invalidateQueries({ queryKey: ['withdrawals'] });
+          invalidateAll();
         }
       },
       onEvent: (evt) => {
-        if (
-          (evt.event === 'wallet.transaction.detected' ||
-            evt.event === 'wallet.transaction.confirming' ||
-            evt.event === 'wallet.transaction.confirmed') &&
-          evt.data?.direction === 'incoming'
-        ) {
+        const direction = String(evt.data?.direction ?? '');
+        if (isBtcTxEvent(evt.event) && direction === 'incoming') {
           const amountSats = Number(evt.data?.amount_sats ?? 0);
           const txid = String(evt.data?.txid ?? '');
-          const dedupKey = txid || `seq:${evt.seq}`;
-          if (amountSats > 0 && !notifiedIncomingTxids.has(dedupKey)) {
-            notifiedIncomingTxids.add(dedupKey);
+          const dedupKey = `btc:in:${txid || evt.seq}`;
+          if (amountSats > 0 && markTxNotified(dedupKey)) {
             toast({
               title: 'BTC Received',
               description: `+${formatBtcFromSats(amountSats)} BTC`,
@@ -125,12 +132,64 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
               onAction: () => router.push('/transactions')
             });
           }
+        } else if (
+          evt.event === 'withdrawal.broadcast' ||
+          (isBtcTxEvent(evt.event) && direction === 'outgoing')
+        ) {
+          const amountSats = Number(evt.data?.amount_sats ?? 0);
+          const txid = String(evt.data?.txid ?? '');
+          const dedupKey = `btc:out:${txid || evt.seq}`;
+          if (markTxNotified(dedupKey)) {
+            toast({
+              title: 'BTC Sent',
+              description:
+                amountSats > 0 ? `-${formatBtcFromSats(amountSats)} BTC` : 'Transaction broadcast',
+              actionLabel: 'View',
+              onAction: () => router.push('/transactions')
+            });
+          }
+        } else if (evt.event === 'solana.withdrawal.broadcast') {
+          const sig = String(evt.data?.signature ?? '');
+          const asset = String(evt.data?.asset ?? 'SOL');
+          const amountDisplay = String(evt.data?.amount_display ?? '');
+          markTxNotified('sol:out:recent', 15_000);
+          if (markTxNotified(`sol:out:${sig || evt.seq}`)) {
+            toast({
+              title: `${asset} Sent`,
+              description: amountDisplay ? `-${amountDisplay} ${asset}` : 'Transaction broadcast',
+              actionLabel: 'View',
+              onAction: () => router.push('/transactions')
+            });
+          }
+        } else if (evt.event === 'wallet.solana.balance_changed') {
+          const asset = String(evt.data?.asset ?? 'SOL');
+          const amountDisplay = String(evt.data?.amount_display ?? '');
+          const newUnits = String(evt.data?.new_units ?? '');
+          if (direction === 'incoming' && amountDisplay) {
+            const dedupKey = `sol:in:${asset}:${amountDisplay}:${newUnits}`;
+            if (markTxNotified(dedupKey)) {
+              toast({
+                title: `${asset} Received`,
+                description: `+${amountDisplay} ${asset}`,
+                actionLabel: 'View',
+                onAction: () => router.push('/transactions')
+              });
+            }
+          } else if (direction === 'outgoing' && amountDisplay) {
+            if (!wasTxRecentlyNotified('sol:out:recent', 15_000)) {
+              const dedupKey = `sol:out:bal:${asset}:${amountDisplay}:${newUnits}`;
+              if (markTxNotified(dedupKey)) {
+                toast({
+                  title: `${asset} Sent`,
+                  description: `-${amountDisplay} ${asset}`,
+                  actionLabel: 'View',
+                  onAction: () => router.push('/transactions')
+                });
+              }
+            }
+          }
         }
-        void queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
-        void queryClient.invalidateQueries({ queryKey: ['wallet-me'] });
-        void queryClient.invalidateQueries({ queryKey: ['invoices'] });
-        void queryClient.invalidateQueries({ queryKey: ['transactions'] });
-        void queryClient.invalidateQueries({ queryKey: ['withdrawals'] });
+        invalidateAll();
       }
     });
     return disconnect;

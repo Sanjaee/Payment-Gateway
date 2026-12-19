@@ -78,6 +78,17 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if chainCode == "solana" {
+		mode := strings.ToLower(strings.TrimSpace(req.Mode))
+		if mode != "" && mode != "invoice" && mode != "whitelabel" {
+			writeError(w, http.StatusBadRequest, "invalid_mode", "mode must be 'invoice' or 'whitelabel'")
+			return
+		}
+		isWhiteLabel := req.WhiteLabel || mode == "whitelabel"
+		if isWhiteLabel {
+			mode = "whitelabel"
+		} else {
+			mode = "invoice"
+		}
 		asset := req.Asset
 		if asset == "" {
 			asset = req.Currency
@@ -99,20 +110,26 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		resp := map[string]any{
-			"id":               solRec.PublicID,
-			"external_id":      solRec.ExternalID,
-			"chain":            solRec.Chain,
-			"network":          solRec.Network,
-			"asset":            solRec.Asset,
-			"token_mint":       solRec.TokenMint,
-			"decimals":         solRec.Decimals,
-			"amount":           solRec.ExpectedAmountDisplay,
-			"expected_units":   solRec.ExpectedAmountUnits,
-			"received_units":   solRec.ReceivedAmountUnits,
+			"id":                solRec.PublicID,
+			"external_id":       solRec.ExternalID,
+			"mode":              mode,
+			"chain":             solRec.Chain,
+			"network":           solRec.Network,
+			"asset":             solRec.Asset,
+			"token_mint":        solRec.TokenMint,
+			"decimals":          solRec.Decimals,
+			"amount":            solRec.ExpectedAmountDisplay,
+			"expected_units":    solRec.ExpectedAmountUnits,
+			"received_units":    solRec.ReceivedAmountUnits,
 			"receiving_address": solRec.ReceivingAddress,
-			"status":           solRec.Status,
-			"expires_at":       solRec.ExpiresAt.UTC().Format(time.RFC3339),
-			"created_at":       solRec.CreatedAt.UTC().Format(time.RFC3339),
+			"status":            solRec.Status,
+			"expires_at":        solRec.ExpiresAt.UTC().Format(time.RFC3339),
+			"created_at":        solRec.CreatedAt.UTC().Format(time.RFC3339),
+		}
+		if isWhiteLabel {
+			resp["qr"] = repository.BuildSolanaPayURI(solRec.ReceivingAddress, solRec.Asset, solRec.ExpectedAmountDisplay, solRec.TokenMint)
+		} else {
+			resp["invoice_url"] = strings.TrimRight(s.cfg.PublicBaseURL, "/") + "/checkout/" + solRec.PublicID
 		}
 		if idemKey != "" {
 			if bodyBytes, mErr := json.Marshal(resp); mErr == nil {
@@ -190,6 +207,19 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handleGatewayListInvoices(w http.ResponseWriter, r *http.Request) {
 	apiKey, _ := apiKeyFromContext(r.Context())
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("chain")), "solana") {
+		solList, err := s.repo.ListMerchantMultiChainInvoices(r.Context(), apiKey.MerchantID, "solana", 50)
+		if err != nil {
+			s.writeInternalError(w, r, "list_invoices_failed", err)
+			return
+		}
+		baseURL := strings.TrimRight(s.cfg.PublicBaseURL, "/")
+		for i := range solList {
+			solList[i].InvoiceURL = baseURL + "/checkout/" + solList[i].PublicID
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"invoices": solList})
+		return
+	}
 	status := r.URL.Query().Get("status")
 	list, err := s.repo.ListInvoices(r.Context(), apiKey.MerchantID, s.cfg.Network, status, 50)
 	if err != nil {
@@ -205,20 +235,30 @@ func (s *Server) handleGatewayListInvoices(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleGatewayGetInvoice(w http.ResponseWriter, r *http.Request) {
 	apiKey, _ := apiKeyFromContext(r.Context())
 	pubID := chi.URLParam(r, "id")
+	isWL := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("mode")), "whitelabel") ||
+		strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("white_label")), "true")
 	rec, err := s.repo.GetInvoiceByPublicID(r.Context(), &apiKey.MerchantID, pubID, s.cfg.PublicBaseURL)
-	if err != nil {
+	if err == nil {
+		rec.CheckoutURL = ""
+		if isWL {
+			rec.InvoiceURL = ""
+		} else {
+			rec.QR = ""
+		}
+		writeJSON(w, http.StatusOK, rec)
+		return
+	}
+	mcRec, mcErr := s.repo.GetMultiChainInvoiceByPublicID(r.Context(), &apiKey.MerchantID, pubID)
+	if mcErr != nil {
 		writeError(w, http.StatusNotFound, "invoice_not_found", "Invoice not found")
 		return
 	}
-	isWL := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("mode")), "whitelabel") ||
-		strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("white_label")), "true")
-	rec.CheckoutURL = ""
 	if isWL {
-		rec.InvoiceURL = ""
+		mcRec.QR = repository.BuildSolanaPayURI(mcRec.ReceivingAddress, mcRec.Asset, mcRec.ExpectedAmountDisplay, mcRec.TokenMint)
 	} else {
-		rec.QR = ""
+		mcRec.InvoiceURL = strings.TrimRight(s.cfg.PublicBaseURL, "/") + "/checkout/" + mcRec.PublicID
 	}
-	writeJSON(w, http.StatusOK, rec)
+	writeJSON(w, http.StatusOK, mcRec)
 }
 
 func (s *Server) handleGatewayListTransactions(w http.ResponseWriter, r *http.Request) {

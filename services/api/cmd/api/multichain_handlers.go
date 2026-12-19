@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/hmac"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -11,15 +12,19 @@ import (
 	"btc-gateway/api/internal/repository"
 	"btc-gateway/api/internal/security"
 	"btc-gateway/api/internal/solana"
+
+	"github.com/google/uuid"
 )
 
 func (s *Server) handleRegisterSolanaWallet(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.SessionUserFromContext(r.Context())
 	var req struct {
-		Label          string `json:"label"`
-		PublicAddress  string `json:"public_address"`
-		DerivationPath string `json:"derivation_path"`
-		Network        string `json:"network"`
+		Label             string `json:"label"`
+		PublicAddress     string `json:"public_address"`
+		DerivationPath    string `json:"derivation_path"`
+		Network           string `json:"network"`
+		WalletID          string `json:"wallet_id"`
+		MasterFingerprint string `json:"master_fingerprint"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "Invalid request body")
@@ -43,14 +48,75 @@ func (s *Server) handleRegisterSolanaWallet(w http.ResponseWriter, r *http.Reque
 		}
 		netCode = norm
 	}
+
+	fp := strings.ToLower(strings.TrimSpace(req.MasterFingerprint))
+	if fp != "" && !masterFingerprintRegex.MatchString(fp) {
+		writeError(w, http.StatusBadRequest, "invalid_fingerprint", "Master fingerprint must be 8 hexadecimal characters")
+		return
+	}
+
+	var linkedWalletID *uuid.UUID
+	isActiveLink := false
+	rawWID := strings.TrimSpace(req.WalletID)
+	if rawWID != "" {
+		parsedWID, pErr := uuid.Parse(rawWID)
+		if pErr != nil {
+			writeError(w, http.StatusBadRequest, "invalid_wallet_id", "Invalid wallet_id UUID")
+			return
+		}
+		userWallets, lErr := s.repo.ListWalletsByUserAndNetwork(r.Context(), u.UserID, s.cfg.Network)
+		if lErr != nil {
+			s.writeInternalError(w, r, "wallet_lookup_failed", lErr)
+			return
+		}
+		found := false
+		for _, uw := range userWallets {
+			if uw.ID == parsedWID {
+				found = true
+				linkedWalletID = &parsedWID
+				if fp == "" {
+					fp = strings.ToLower(strings.TrimSpace(uw.MasterFingerprint))
+				}
+				isActiveLink = uw.IsActive
+				break
+			}
+		}
+		if !found {
+			writeError(w, http.StatusNotFound, "wallet_not_found", "Target wallet not found for this user")
+			return
+		}
+	} else if activeBTC, bErr := s.repo.GetWalletByUserAndNetwork(r.Context(), u.UserID, s.cfg.Network); bErr == nil {
+		if fp == "" || strings.EqualFold(activeBTC.MasterFingerprint, fp) {
+			idCopy := activeBTC.ID
+			linkedWalletID = &idCopy
+			if fp == "" {
+				fp = strings.ToLower(strings.TrimSpace(activeBTC.MasterFingerprint))
+			}
+			isActiveLink = true
+		} else if userWallets, lErr := s.repo.ListWalletsByUserAndNetwork(r.Context(), u.UserID, s.cfg.Network); lErr == nil {
+			for _, uw := range userWallets {
+				if strings.EqualFold(uw.MasterFingerprint, fp) {
+					idCopy := uw.ID
+					linkedWalletID = &idCopy
+					isActiveLink = uw.IsActive
+					break
+				}
+			}
+		}
+	}
+
 	deriv := strings.TrimSpace(req.DerivationPath)
 	if deriv == "" {
 		deriv = "m/44'/501'/0'/0'"
 	}
-	rec, err := s.repo.RegisterSolanaWallet(r.Context(), u.UserID, u.MerchantID, netCode, strings.TrimSpace(req.Label), addr, deriv)
+	rec, err := s.repo.RegisterSolanaWallet(r.Context(), u.UserID, u.MerchantID, linkedWalletID, fp, netCode, strings.TrimSpace(req.Label), addr, deriv)
 	if err != nil {
 		writeError(w, http.StatusConflict, "solana_wallet_register_failed", err.Error())
 		return
+	}
+	if activeBTC, bErr := s.repo.GetWalletByUserAndNetwork(r.Context(), u.UserID, s.cfg.Network); bErr == nil && (isActiveLink || (linkedWalletID != nil && *linkedWalletID == activeBTC.ID)) {
+		_ = s.repo.SyncActiveSolanaWalletForMaster(r.Context(), u.UserID, activeBTC.ID, activeBTC.MasterFingerprint)
+		rec.IsActive = true
 	}
 	_ = s.repo.InsertAudit(r.Context(), repository.AuditLogInput{
 		UserID:       &u.UserID,
@@ -63,7 +129,7 @@ func (s *Server) handleRegisterSolanaWallet(w http.ResponseWriter, r *http.Reque
 		ResourceID:   rec.ID.String(),
 		IPAddress:    s.clientIPString(r),
 		UserAgent:    r.UserAgent(),
-		Metadata:     map[string]any{"sol_network": netCode, "derivation_path": deriv},
+		Metadata:     map[string]any{"sol_network": netCode, "derivation_path": deriv, "master_fingerprint": fp},
 	})
 	writeJSON(w, http.StatusCreated, map[string]any{"wallet": rec})
 }
@@ -75,6 +141,10 @@ func (s *Server) handleListSolanaWallets(w http.ResponseWriter, r *http.Request)
 		s.writeInternalError(w, r, "solana_wallets_error", err)
 		return
 	}
+
+	activeBTC, btcErr := s.repo.GetWalletByUserAndNetwork(r.Context(), u.UserID, s.cfg.Network)
+	hasBTC := btcErr == nil
+
 	// Enrich with cached/live SOL & USDC balances when SolanaManager has healthy providers.
 	type enrichedWallet struct {
 		repository.SolanaWalletRecord
@@ -84,7 +154,10 @@ func (s *Server) handleListSolanaWallets(w http.ResponseWriter, r *http.Request)
 		USDCBalance      string `json:"usdc_balance"`
 	}
 	out := make([]enrichedWallet, 0, len(wallets))
+	var paired *enrichedWallet
+	var legacyFallback *enrichedWallet
 	usdcMint, usdcDec, hasUSDC := solana.TrustedUSDCMint(s.cfg.SolNetwork)
+
 	for _, wRec := range wallets {
 		ew := enrichedWallet{SolanaWalletRecord: wRec, SOLBalance: "0.000000000", USDCBalance: "0.000000"}
 		if s.solMgr != nil && s.solMgr.Snapshot().HealthyCount > 0 {
@@ -107,9 +180,52 @@ func (s *Server) handleListSolanaWallets(w http.ResponseWriter, r *http.Request)
 		}
 		out = append(out, ew)
 	}
+
+	if hasBTC {
+		for i := range out {
+			wRec := &out[i]
+			if wRec.WalletID != nil && *wRec.WalletID == activeBTC.ID {
+				paired = wRec
+				break
+			}
+			if paired == nil && wRec.MasterFingerprint != "" && strings.EqualFold(wRec.MasterFingerprint, activeBTC.MasterFingerprint) {
+				paired = wRec
+			}
+			if legacyFallback == nil && wRec.WalletID == nil && wRec.MasterFingerprint == "" {
+				legacyFallback = wRec
+			}
+		}
+		if paired == nil && legacyFallback != nil {
+			paired = legacyFallback
+		}
+	} else if len(out) > 0 {
+		paired = &out[0]
+	}
+
+	// Put the paired wallet first in the list cleanly.
+	if paired != nil {
+		ordered := make([]enrichedWallet, 0, len(out))
+		ordered = append(ordered, *paired)
+		for _, item := range out {
+			if item.ID != paired.ID {
+				ordered = append(ordered, item)
+			}
+		}
+		out = ordered
+	}
+
+	var pairedWalletID string
+	var pairedFP string
+	if hasBTC {
+		pairedWalletID = activeBTC.ID.String()
+		pairedFP = activeBTC.MasterFingerprint
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"network": s.cfg.SolNetwork,
-		"wallets": out,
+		"network":            s.cfg.SolNetwork,
+		"wallets":            out,
+		"active_wallet":      paired,
+		"paired_wallet_id":   pairedWalletID,
+		"paired_fingerprint": pairedFP,
 	})
 }
 
@@ -244,4 +360,77 @@ func (s *Server) handleSolanaProviderWebhook(w http.ResponseWriter, r *http.Requ
 		"timestamp": time.Now().UTC().Format(time.RFC3339),
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"accepted": true})
+}
+
+func (s *Server) handleSolanaLatestBlockhash(w http.ResponseWriter, r *http.Request) {
+	if s.solMgr == nil || s.solMgr.Mode() == "disabled" {
+		writeError(w, http.StatusServiceUnavailable, "solana_unavailable", "Solana provider is not configured")
+		return
+	}
+	bh, err := s.solMgr.GetLatestBlockhash(r.Context(), solana.CommitmentFinalized)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "solana_rpc_error", "Failed to fetch latest Solana blockhash")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"network":                 s.cfg.SolNetwork,
+		"blockhash":               bh.Blockhash,
+		"last_valid_block_height": bh.LastValidBlockHeight,
+		"estimated_fee_lamports":  5000,
+	})
+}
+
+func (s *Server) handleSolanaBroadcast(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.SessionUserFromContext(r.Context())
+	if s.solMgr == nil || s.solMgr.Mode() == "disabled" {
+		writeError(w, http.StatusServiceUnavailable, "solana_unavailable", "Solana provider is not configured")
+		return
+	}
+	var req struct {
+		TxBase64 string `json:"tx_base64"`
+		To       string `json:"to_address"`
+		Lamports int64  `json:"lamports"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "Invalid request body")
+		return
+	}
+	rawB64 := strings.TrimSpace(req.TxBase64)
+	if rawB64 == "" || len(rawB64) > 4096 {
+		writeError(w, http.StatusBadRequest, "invalid_tx", "Invalid base64 transaction payload")
+		return
+	}
+	rawBytes, err := base64.StdEncoding.DecodeString(rawB64)
+	if err != nil || len(rawBytes) < 100 || len(rawBytes) > 1232 {
+		writeError(w, http.StatusBadRequest, "invalid_tx", "Transaction payload failed base64 or size verification")
+		return
+	}
+	if strings.TrimSpace(req.To) != "" {
+		if err := solana.ValidateAddress(req.To); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_destination", "Invalid destination Solana address")
+			return
+		}
+	}
+	sig, err := s.solMgr.SendTransaction(r.Context(), rawB64)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "broadcast_failed", err.Error())
+		return
+	}
+	_ = s.repo.InsertAudit(r.Context(), repository.AuditLogInput{
+		UserID:       &u.UserID,
+		MerchantID:   &u.MerchantID,
+		Network:      s.cfg.Network,
+		ActorType:    "user",
+		ActorID:      u.UserID.String(),
+		Action:       "solana_withdrawal.broadcast",
+		ResourceType: "solana_tx",
+		ResourceID:   sig,
+		IPAddress:    s.clientIPString(r),
+		UserAgent:    r.UserAgent(),
+		Metadata:     map[string]any{"sol_network": s.cfg.SolNetwork, "lamports": req.Lamports, "to_address": strings.TrimSpace(req.To)},
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"signature": sig,
+		"network":   s.cfg.SolNetwork,
+	})
 }

@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ShieldCheck, Terminal, LockKeyhole, KeyRound } from 'lucide-react';
 import { PublicNavbar } from '@/components/layout/PublicNavbar';
 import { listVaultMetadata, type VaultPublicMetadata } from '@/lib/bitcoin/vault';
@@ -41,6 +41,8 @@ interface AuthConfigResp {
 
 export default function LoginPage() {
   const router = useRouter();
+  const queryClient = useQueryClient();
+  const didRedirectRef = useRef(false);
   const [email, setEmail] = useState('merchant@regtest.local');
   const [fullName, setFullName] = useState('Regtest Merchant');
   const [loading, setLoading] = useState(false);
@@ -55,20 +57,41 @@ export default function LoginPage() {
       .catch(() => {});
   }, []);
 
-  const { data: me, isLoading: checkingAuth } = useQuery({
+  const {
+    data: me,
+    isLoading: checkingAuth,
+    isFetching: fetchingAuth,
+    isError: authError
+  } = useQuery({
     queryKey: ['auth-me'],
     queryFn: fetchAuthMe,
-    retry: false
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: false
   });
 
   useEffect(() => {
-    if (me) {
+    if (authError) {
+      setCSRFToken('');
+      queryClient.setQueryData(['auth-me'], null);
+      return;
+    }
+    if (!checkingAuth && !fetchingAuth && me && !didRedirectRef.current) {
+      didRedirectRef.current = true;
       router.replace(me.has_wallet ? '/dashboard' : '/onboarding');
     }
-  }, [me, router]);
+  }, [authError, checkingAuth, fetchingAuth, me, queryClient, router]);
 
   useEffect(() => {
-    const code = new URLSearchParams(window.location.search).get('error');
+    const params = new URLSearchParams(window.location.search);
+    const reason = params.get('reason');
+    if (reason === 'session_expired') {
+      setError('Your session has expired. Please sign in again.');
+      return;
+    }
+    const code = params.get('error');
     if (!code) return;
     const messages: Record<string, string> = {
       missing_oauth_params: 'Google sign-in did not return required OAuth parameters.',
@@ -119,7 +142,10 @@ export default function LoginPage() {
     }
   };
 
-  if (checkingAuth || me) {
+  const isRedirectingToWorkspace =
+    !authError && (checkingAuth || (!fetchingAuth && Boolean(me)));
+
+  if (isRedirectingToWorkspace) {
     return (
       <div className="min-h-screen flex flex-col bg-[var(--bg)]">
         <PublicNavbar />

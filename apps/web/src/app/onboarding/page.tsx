@@ -2,8 +2,14 @@
 
 import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, KeyRound, ShieldAlert, Sparkles } from 'lucide-react';
-import { apiRequest, fetchAuthMe } from '@/lib/api/client';
+import { apiRequest, fetchAuthMe, setCSRFToken } from '@/lib/api/client';
+import {
+  autoRegisterSolanaFromSeed,
+  deriveSolanaPublicIdentityFromMnemonic
+} from '@/lib/wallet/wallet-manager';
+import { ChainIcon } from '@/components/ui/ChainIcon';
 import {
   deriveAllPhantomAccountsFromSeed,
   zeroBytes
@@ -42,6 +48,7 @@ type Step = 'choose' | 'backup' | 'verify' | 'password' | 'phantom';
 
 export default function OnboardingPage() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const unlockWithPassword = useVaultStore((s) => s.unlockWithPassword);
 
   const [network, setNetwork] = useState<BitcoinNetwork>('regtest');
@@ -60,12 +67,15 @@ export default function OnboardingPage() {
   const [vaultPassword, setVaultPassword] = useState('');
   const [vaultPasswordConfirm, setVaultPasswordConfirm] = useState('');
   const [phantomReport, setPhantomReport] = useState<PhantomCompatibilityReport | null>(null);
+  const [solanaPreview, setSolanaPreview] = useState<{ publicAddress: string; derivationPath: string } | null>(null);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
     fetchAuthMe()
       .then((me) => {
+        if (cancelled) return;
         setNetwork(me.network);
         setUserEmail(me.user.email);
         if (me.has_wallet) {
@@ -73,9 +83,16 @@ export default function OnboardingPage() {
         }
       })
       .catch(() => {
-        router.replace('/login');
+        if (cancelled) return;
+        setCSRFToken('');
+        queryClient.setQueryData(['auth-me'], null);
+        queryClient.removeQueries({ queryKey: ['auth-me'] });
+        router.replace('/login?reason=session_expired');
       });
-  }, [router]);
+    return () => {
+      cancelled = true;
+    };
+  }, [queryClient, router]);
 
   const handleGenerateNew = (wc: MnemonicWordCount) => {
     setError('');
@@ -140,11 +157,15 @@ export default function OnboardingPage() {
       return;
     }
     try {
-      const report = await buildPhantomCompatibilityReport(mnemonic, network, passphrase);
+      const [report, solIdentity] = await Promise.all([
+        buildPhantomCompatibilityReport(mnemonic, network, passphrase),
+        deriveSolanaPublicIdentityFromMnemonic(mnemonic, passphrase)
+      ]);
       setPhantomReport(report);
+      setSolanaPreview(solIdentity);
       setStep('phantom');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to derive compatibility preview');
+      setError(err instanceof Error ? err.message : 'Failed to derive wallet address preview');
     }
   };
 
@@ -180,7 +201,7 @@ export default function OnboardingPage() {
       });
 
       // Register public xpubs & descriptors ONLY with backend
-      await apiRequest('/api/v1/wallets/register', {
+      const regRes = await apiRequest<{ wallet?: { id?: string } }>('/api/v1/wallets/register', {
         method: 'POST',
         body: JSON.stringify({
           label,
@@ -192,6 +213,13 @@ export default function OnboardingPage() {
       });
 
       await unlockWithPassword(vaultMeta.walletId, vaultPassword, passphrase);
+      const activeSeed = useVaultStore.getState().seed;
+      if (activeSeed) {
+        await autoRegisterSolanaFromSeed(activeSeed, label, network, {
+          walletId: regRes?.wallet?.id,
+          masterFingerprint: fingerprint
+        });
+      }
       // Clear mnemonic from React state immediately
       setMnemonic('');
       setPassphrase('');
@@ -265,7 +293,7 @@ export default function OnboardingPage() {
                   className="w-full"
                   onClick={handleStartImport}
                 >
-                  Restore Existing BIP39 Recovery Phrase (Phantom Compatible)
+                  Restore Existing BIP39 Recovery Phrase
                 </Button>
               </div>
             </CardContent>
@@ -431,7 +459,7 @@ export default function OnboardingPage() {
                   Back
                 </Button>
                 <Button type="button" onClick={handlePreparePhantomPreview}>
-                  Verify Phantom Compatibility
+                  Review Wallet Addresses
                 </Button>
               </div>
             </CardContent>
@@ -442,39 +470,75 @@ export default function OnboardingPage() {
           <Card>
             <CardHeader>
               <div className="flex items-center justify-between">
-                <CardTitle>Phantom Wallet Compatibility Check</CardTitle>
+                <CardTitle>Multi-Chain Address Verification</CardTitle>
                 <Badge tone="success">
                   <CheckCircle2 className="h-3 w-3" /> Verified Locally
                 </Badge>
               </div>
               <CardDescription>
-                Master Fingerprint <span className="font-mono">{phantomReport.fingerprint}</span> — Restoring this phrase in Phantom with matching path & passphrase produces these exact addresses.
+                Master Fingerprint <span className="font-mono">{phantomReport.fingerprint}</span> — Derived locally from your BIP39 recovery phrase across Bitcoin & Solana.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-3 text-xs">
-                <div>
-                  <div className="text-[var(--fg-muted)] mb-1">
-                    Phantom Mainnet Native SegWit ({phantomReport.mainnetNativeSegwit.path})
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] divide-y divide-[var(--border)] text-xs">
+                {solanaPreview && (
+                  <div className="flex items-start gap-3 p-3.5">
+                    <ChainIcon chain="solana" size="lg" className="mt-0.5" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                        <span className="font-medium text-[var(--fg)]">Solana (SOL / USDC)</span>
+                        <span className="font-mono text-[11px] text-[var(--fg-muted)]">
+                          {solanaPreview.derivationPath}
+                        </span>
+                      </div>
+                      <div className="font-mono break-all text-[var(--fg)]" data-testid="onboarding-sol-addr">
+                        {solanaPreview.publicAddress}
+                      </div>
+                    </div>
                   </div>
-                  <div className="font-mono break-all text-[var(--fg)]" data-testid="phantom-bip84-addr">
-                    {phantomReport.mainnetNativeSegwit.address}
+                )}
+                <div className="flex items-start gap-3 p-3.5">
+                  <ChainIcon chain="bitcoin" size="lg" className="mt-0.5" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                      <span className="font-medium text-[var(--fg)]">Bitcoin Mainnet · Native SegWit</span>
+                      <span className="font-mono text-[11px] text-[var(--fg-muted)]">
+                        {phantomReport.mainnetNativeSegwit.path}
+                      </span>
+                    </div>
+                    <div className="font-mono break-all text-[var(--fg)]" data-testid="phantom-bip84-addr">
+                      {phantomReport.mainnetNativeSegwit.address}
+                    </div>
                   </div>
                 </div>
-                <div className="border-t border-[var(--border)] pt-3">
-                  <div className="text-[var(--fg-muted)] mb-1">
-                    Phantom Mainnet Taproot ({phantomReport.mainnetTaproot.path})
-                  </div>
-                  <div className="font-mono break-all text-[var(--fg)]" data-testid="phantom-bip86-addr">
-                    {phantomReport.mainnetTaproot.address}
+                <div className="flex items-start gap-3 p-3.5">
+                  <ChainIcon chain="bitcoin" size="lg" className="mt-0.5" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                      <span className="font-medium text-[var(--fg)]">Bitcoin Mainnet · Taproot</span>
+                      <span className="font-mono text-[11px] text-[var(--fg-muted)]">
+                        {phantomReport.mainnetTaproot.path}
+                      </span>
+                    </div>
+                    <div className="font-mono break-all text-[var(--fg)]" data-testid="phantom-bip86-addr">
+                      {phantomReport.mainnetTaproot.address}
+                    </div>
                   </div>
                 </div>
-                <div className="border-t border-[var(--border)] pt-3">
-                  <div className="text-[var(--fg-muted)] mb-1">
-                    Active {network.toUpperCase()} Gateway Native SegWit ({phantomReport.activeNetworkNativeSegwit.path})
-                  </div>
-                  <div className="font-mono break-all text-[#F7931A]">
-                    {phantomReport.activeNetworkNativeSegwit.address}
+                <div className="flex items-start gap-3 p-3.5">
+                  <ChainIcon chain="bitcoin" size="lg" className="mt-0.5" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                      <span className="font-medium text-[var(--fg)]">
+                        Bitcoin {network.toUpperCase()} Gateway · Native SegWit
+                      </span>
+                      <span className="font-mono text-[11px] text-[var(--fg-muted)]">
+                        {phantomReport.activeNetworkNativeSegwit.path}
+                      </span>
+                    </div>
+                    <div className="font-mono break-all text-[#F7931A]">
+                      {phantomReport.activeNetworkNativeSegwit.address}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -482,7 +546,7 @@ export default function OnboardingPage() {
               <Alert tone="info" title="What gets sent to the gateway?">
                 <span className="inline-flex items-center gap-1">
                   <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-                  Only your watch-only extended public keys (BIP84 & BIP86 xpub/tpub) are registered so the backend can derive unique invoice deposit addresses.
+                  Only your watch-only extended public keys (Bitcoin BIP84/BIP86 xpub/tpub and Solana public address) are registered so the backend can monitor incoming payments.
                 </span>
               </Alert>
 

@@ -290,6 +290,9 @@ func Load() (Config, error) {
 			if cfg.MempoolWSURL == "" {
 				cfg.MempoolWSURL = "wss://mempool.space/signet/api/v1/ws"
 			}
+			if cfg.BlockstreamAPIURL == "" {
+				cfg.BlockstreamAPIURL = "https://blockstream.info/signet/api"
+			}
 		}
 		if cfg.QuickNodeRPCURL == "" && cfg.NOWNodesRPCURL == "" && cfg.NOWNodesBlockbookURL == "" && cfg.MempoolAPIURL == "" && cfg.BlockstreamAPIURL == "" {
 			return Config{}, fmt.Errorf("BTC_PROVIDER_MODE=multi requires at least one configured external provider")

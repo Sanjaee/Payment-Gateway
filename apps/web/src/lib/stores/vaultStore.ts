@@ -3,7 +3,7 @@
 import { create } from 'zustand';
 import { mnemonicToMasterSeed } from '@/lib/bitcoin/mnemonic';
 import { zeroBytes } from '@/lib/bitcoin/derivation';
-import { listVaultMetadata, unlockVault } from '@/lib/bitcoin/vault';
+import { listVaultMetadata, unlockVault, type VaultPublicMetadata } from '@/lib/bitcoin/vault';
 
 const VAULT_IDLE_LOCK_MS = 10 * 60 * 1000;
 let idleLockTimer: ReturnType<typeof setTimeout> | null = null;
@@ -13,6 +13,8 @@ interface VaultState {
   isUnlocked: boolean;
   unlockedWalletId: string | null;
   unlockedFingerprint: string | null;
+  /** In-memory ONLY — never persisted to localStorage, sessionStorage, cookies, or IndexedDB. */
+  masterPassword: string | null;
   seed: Uint8Array | null;
   wsConnected: boolean;
   setWsConnected: (connected: boolean) => void;
@@ -21,6 +23,11 @@ interface VaultState {
     password: string,
     passphrase?: string
   ) => Promise<void>;
+  unlockMasterVault: (
+    password: string,
+    preferredFingerprint?: string,
+    passphrase?: string
+  ) => Promise<VaultPublicMetadata>;
   lockVault: () => void;
 }
 
@@ -28,6 +35,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   isUnlocked: false,
   unlockedWalletId: null,
   unlockedFingerprint: null,
+  masterPassword: null,
   seed: null,
   wsConnected: false,
   setWsConnected: (wsConnected) => set({ wsConnected }),
@@ -60,8 +68,21 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       isUnlocked: true,
       unlockedWalletId: walletId,
       unlockedFingerprint: fingerprint,
+      masterPassword: password,
       seed
     });
+  },
+  unlockMasterVault: async (password, preferredFingerprint, passphrase = '') => {
+    const metas = await listVaultMetadata();
+    if (metas.length === 0) {
+      throw new Error('Local encrypted vault not found on this device. Import your wallet first.');
+    }
+    const target =
+      (preferredFingerprint
+        ? metas.find((m) => m.fingerprint.toLowerCase() === preferredFingerprint.toLowerCase())
+        : undefined) ?? metas[0]!;
+    await get().unlockWithPassword(target.walletId, password, passphrase);
+    return target;
   },
   lockVault: () => {
     if (idleLockTimer) {
@@ -74,6 +95,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       isUnlocked: false,
       unlockedWalletId: null,
       unlockedFingerprint: null,
+      masterPassword: null,
       seed: null
     });
   }

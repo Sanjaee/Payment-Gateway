@@ -142,6 +142,8 @@ func (s *Server) Router() http.Handler {
 		// Non-Custodial Solana Watch-Only Wallets & Multi-Chain Balances/Invoices
 		ar.Post("/api/v1/solana/wallets/register", s.handleRegisterSolanaWallet)
 		ar.Get("/api/v1/solana/wallets", s.handleListSolanaWallets)
+		ar.Get("/api/v1/solana/blockhash", s.handleSolanaLatestBlockhash)
+		ar.With(s.rateLimitByUser("withdraw", 10, time.Minute)).Post("/api/v1/solana/broadcast", s.handleSolanaBroadcast)
 		ar.Get("/api/v1/multi-chain/balances", s.handleListMultiChainBalances)
 		ar.Get("/api/v1/multi-chain/invoices", s.handleListMultiChainInvoices)
 

@@ -13,17 +13,19 @@ import (
 )
 
 type SolanaWalletRecord struct {
-	ID              uuid.UUID `json:"id"`
-	UserID          uuid.UUID `json:"user_id"`
-	MerchantID      uuid.UUID `json:"merchant_id"`
-	Network         string    `json:"network"`
-	Label           string    `json:"label"`
-	PublicAddress   string    `json:"public_address"`
-	DerivationPath  string    `json:"derivation_path"`
-	IsActive        bool      `json:"is_active"`
-	LastCheckedSlot uint64    `json:"last_checked_slot"`
-	LastSignature   string    `json:"last_signature"`
-	CreatedAt       time.Time `json:"created_at"`
+	ID                uuid.UUID  `json:"id"`
+	UserID            uuid.UUID  `json:"user_id"`
+	MerchantID        uuid.UUID  `json:"merchant_id"`
+	WalletID          *uuid.UUID `json:"wallet_id,omitempty"`
+	MasterFingerprint string     `json:"master_fingerprint,omitempty"`
+	Network           string     `json:"network"`
+	Label             string     `json:"label"`
+	PublicAddress     string     `json:"public_address"`
+	DerivationPath    string     `json:"derivation_path"`
+	IsActive          bool       `json:"is_active"`
+	LastCheckedSlot   uint64     `json:"last_checked_slot"`
+	LastSignature     string     `json:"last_signature"`
+	CreatedAt         time.Time  `json:"created_at"`
 }
 
 type PaymentInvoiceRecord struct {
@@ -74,7 +76,7 @@ type TokenBalanceRecord struct {
 	UpdatedAt      time.Time `json:"updated_at"`
 }
 
-func (r *Repository) RegisterSolanaWallet(ctx context.Context, userID, merchantID uuid.UUID, network, label, pubAddr, derivPath string) (SolanaWalletRecord, error) {
+func (r *Repository) RegisterSolanaWallet(ctx context.Context, userID, merchantID uuid.UUID, walletID *uuid.UUID, masterFingerprint, network, label, pubAddr, derivPath string) (SolanaWalletRecord, error) {
 	if label == "" {
 		label = "Solana Wallet"
 	}
@@ -96,16 +98,18 @@ func (r *Repository) RegisterSolanaWallet(ctx context.Context, userID, merchantI
 
 	var rec SolanaWalletRecord
 	err = tx.QueryRow(ctx, `
-		INSERT INTO solana_wallets (user_id, merchant_id, network_code, label, public_address, derivation_path, is_active, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,TRUE,NOW())
+		INSERT INTO solana_wallets (user_id, merchant_id, wallet_id, master_fingerprint, network_code, label, public_address, derivation_path, is_active, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE,NOW())
 		ON CONFLICT (network_code, public_address) DO UPDATE SET
+			wallet_id = COALESCE(EXCLUDED.wallet_id, solana_wallets.wallet_id),
+			master_fingerprint = CASE WHEN EXCLUDED.master_fingerprint <> '' THEN EXCLUDED.master_fingerprint ELSE solana_wallets.master_fingerprint END,
 			label = EXCLUDED.label,
 			derivation_path = EXCLUDED.derivation_path,
 			is_active = TRUE,
 			updated_at = NOW()
-		RETURNING id, user_id, merchant_id, network_code, label, public_address, derivation_path, is_active, last_checked_slot, last_signature, created_at
-	`, userID, merchantID, network, label, pubAddr, derivPath).Scan(
-		&rec.ID, &rec.UserID, &rec.MerchantID, &rec.Network, &rec.Label, &rec.PublicAddress,
+		RETURNING id, user_id, merchant_id, wallet_id, master_fingerprint, network_code, label, public_address, derivation_path, is_active, last_checked_slot, last_signature, created_at
+	`, userID, merchantID, walletID, masterFingerprint, network, label, pubAddr, derivPath).Scan(
+		&rec.ID, &rec.UserID, &rec.MerchantID, &rec.WalletID, &rec.MasterFingerprint, &rec.Network, &rec.Label, &rec.PublicAddress,
 		&rec.DerivationPath, &rec.IsActive, &rec.LastCheckedSlot, &rec.LastSignature, &rec.CreatedAt,
 	)
 	if err != nil {
@@ -117,9 +121,46 @@ func (r *Repository) RegisterSolanaWallet(ctx context.Context, userID, merchantI
 	return rec, nil
 }
 
+func (r *Repository) SyncActiveSolanaWalletForMaster(ctx context.Context, userID uuid.UUID, activeWalletID uuid.UUID, activeFingerprint string) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var matchCount int
+	err = tx.QueryRow(ctx, `
+		SELECT COUNT(*) FROM solana_wallets
+		WHERE user_id = $1 AND (
+			wallet_id = $2 OR
+			(wallet_id IS NULL AND master_fingerprint <> '' AND LOWER(master_fingerprint) = LOWER($3))
+		)
+	`, userID, activeWalletID, activeFingerprint).Scan(&matchCount)
+	if err != nil {
+		return err
+	}
+	if matchCount == 0 {
+		// Preserve legacy unlinked Solana wallets untouched if no paired row exists yet.
+		return tx.Commit(ctx)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE solana_wallets
+		SET is_active = (
+			wallet_id = $2 OR
+			(wallet_id IS NULL AND master_fingerprint <> '' AND LOWER(master_fingerprint) = LOWER($3))
+		),
+		updated_at = NOW()
+		WHERE user_id = $1
+	`, userID, activeWalletID, activeFingerprint); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func (r *Repository) ListSolanaWallets(ctx context.Context, userID uuid.UUID, network string) ([]SolanaWalletRecord, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT id, user_id, merchant_id, network_code, label, public_address, derivation_path, is_active, last_checked_slot, last_signature, created_at
+		SELECT id, user_id, merchant_id, wallet_id, master_fingerprint, network_code, label, public_address, derivation_path, is_active, last_checked_slot, last_signature, created_at
 		FROM solana_wallets
 		WHERE user_id = $1 AND network_code = $2
 		ORDER BY is_active DESC, created_at ASC
@@ -131,7 +172,7 @@ func (r *Repository) ListSolanaWallets(ctx context.Context, userID uuid.UUID, ne
 	out := make([]SolanaWalletRecord, 0)
 	for rows.Next() {
 		var w SolanaWalletRecord
-		if err := rows.Scan(&w.ID, &w.UserID, &w.MerchantID, &w.Network, &w.Label, &w.PublicAddress, &w.DerivationPath, &w.IsActive, &w.LastCheckedSlot, &w.LastSignature, &w.CreatedAt); err != nil {
+		if err := rows.Scan(&w.ID, &w.UserID, &w.MerchantID, &w.WalletID, &w.MasterFingerprint, &w.Network, &w.Label, &w.PublicAddress, &w.DerivationPath, &w.IsActive, &w.LastCheckedSlot, &w.LastSignature, &w.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, w)
@@ -142,12 +183,12 @@ func (r *Repository) ListSolanaWallets(ctx context.Context, userID uuid.UUID, ne
 func (r *Repository) GetActiveSolanaWalletForMerchant(ctx context.Context, merchantID uuid.UUID, network string) (SolanaWalletRecord, error) {
 	var w SolanaWalletRecord
 	err := r.pool.QueryRow(ctx, `
-		SELECT id, user_id, merchant_id, network_code, label, public_address, derivation_path, is_active, last_checked_slot, last_signature, created_at
+		SELECT id, user_id, merchant_id, wallet_id, master_fingerprint, network_code, label, public_address, derivation_path, is_active, last_checked_slot, last_signature, created_at
 		FROM solana_wallets
 		WHERE merchant_id = $1 AND network_code = $2 AND is_active = TRUE
 		ORDER BY updated_at DESC
 		LIMIT 1
-	`, merchantID, network).Scan(&w.ID, &w.UserID, &w.MerchantID, &w.Network, &w.Label, &w.PublicAddress, &w.DerivationPath, &w.IsActive, &w.LastCheckedSlot, &w.LastSignature, &w.CreatedAt)
+	`, merchantID, network).Scan(&w.ID, &w.UserID, &w.MerchantID, &w.WalletID, &w.MasterFingerprint, &w.Network, &w.Label, &w.PublicAddress, &w.DerivationPath, &w.IsActive, &w.LastCheckedSlot, &w.LastSignature, &w.CreatedAt)
 	return w, err
 }
 

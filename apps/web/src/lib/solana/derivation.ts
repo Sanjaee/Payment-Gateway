@@ -8,7 +8,7 @@ import { encodeSolanaAddress } from './address';
 export const SOLANA_DERIVATION_PRESETS = [
   {
     id: 'phantom',
-    label: "Phantom / Solflare (m/44'/501'/0'/0')",
+    label: "Standard Solana (m/44'/501'/0'/0')",
     path: "m/44'/501'/0'/0'"
   },
   {

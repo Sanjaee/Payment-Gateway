@@ -21,6 +21,7 @@ import {
 import type { BitcoinNetwork } from '@/lib/bitcoin/networks';
 import { createAndStoreVault } from '@/lib/bitcoin/vault';
 import { useVaultStore } from '@/lib/stores/vaultStore';
+import { autoRegisterSolanaFromSeed } from '@/lib/wallet/wallet-manager';
 import {
   Alert,
   Badge,
@@ -317,6 +318,12 @@ export default function ImportWalletPage() {
 
       setCSRFToken(loginRes.csrf_token);
       await unlockWithPassword(vaultMeta.walletId, vaultPassword, passphrase);
+      const activeSeed = useVaultStore.getState().seed;
+      if (activeSeed) {
+        await autoRegisterSolanaFromSeed(activeSeed, label.trim() || 'Primary Merchant Wallet', network, {
+          masterFingerprint: fingerprint
+        });
+      }
 
       // Clear sensitive inputs from React state immediately
       setWords(Array<string>(24).fill(''));

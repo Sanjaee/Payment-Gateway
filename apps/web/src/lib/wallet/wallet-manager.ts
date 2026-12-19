@@ -1,3 +1,4 @@
+import { apiRequest } from '../api/client';
 import { mnemonicToMasterSeed } from '../bitcoin/mnemonic';
 import { zeroBytes } from '../bitcoin/derivation';
 import { isValidSolanaAddress } from '../solana/address';
@@ -24,5 +25,46 @@ export async function deriveSolanaPublicIdentityFromMnemonic(
     return deriveSolanaPublicAddressFromSeed(seed, derivationPath);
   } finally {
     zeroBytes(seed);
+  }
+}
+
+export function solanaNetworkForBitcoinNetwork(btcNetwork: string): 'mainnet-beta' | 'devnet' {
+  return btcNetwork === 'mainnet' ? 'mainnet-beta' : 'devnet';
+}
+
+/**
+ * Derives a Phantom-compatible Solana public address (SLIP-0010 Ed25519 m/44'/501'/0'/0')
+ * from the same BIP39 seed and registers ONLY the watch-only public address on the backend.
+ * Private keys never leave the browser. Non-throwing best-effort helper during BTC onboarding.
+ */
+export async function autoRegisterSolanaFromSeed(
+  seed: Uint8Array,
+  label: string,
+  btcNetwork: string,
+  opts?: { walletId?: string; masterFingerprint?: string; derivationPath?: string } | string
+): Promise<boolean> {
+  try {
+    const derivationPath =
+      typeof opts === 'string'
+        ? opts
+        : (opts?.derivationPath ?? "m/44'/501'/0'/0'");
+    const walletId = typeof opts === 'object' ? opts?.walletId : undefined;
+    const masterFingerprint = typeof opts === 'object' ? opts?.masterFingerprint : undefined;
+    const derived = deriveSolanaPublicAddressFromSeed(seed, derivationPath);
+    const network = solanaNetworkForBitcoinNetwork(btcNetwork);
+    await apiRequest('/api/v1/solana/wallets/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        label: label.trim() ? `${label.trim()} (Solana)` : 'Solana Wallet',
+        public_address: derived.publicAddress,
+        derivation_path: derived.derivationPath,
+        network,
+        ...(walletId ? { wallet_id: walletId } : {}),
+        ...(masterFingerprint ? { master_fingerprint: masterFingerprint } : {})
+      })
+    });
+    return true;
+  } catch {
+    return false;
   }
 }

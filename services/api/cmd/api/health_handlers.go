@@ -28,12 +28,16 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		blocks = snap.VerifiedHeight
 		if snap.HealthyCount > 0 {
 			btcStatus = "up"
-		} else if info, err := s.providerMgr.GetBlockchainInfo(r.Context()); err == nil && info != nil {
-			btcStatus = "up"
-			blocks = info.Blocks
-			if activeProv == "" {
-				activeProv = info.ProviderName
-			}
+		}
+	}
+
+	solStatus := "disabled"
+	if s.solMgr != nil && s.solMgr.Mode() != "disabled" {
+		solSnap := s.solMgr.Snapshot()
+		if solSnap.HealthyCount > 0 {
+			solStatus = "up"
+		} else {
+			solStatus = "degraded"
 		}
 	}
 
@@ -51,6 +55,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"db":              dbStatus,
 		"redis":           redisStatus,
 		"bitcoin_rpc":     btcStatus,
+		"solana":          solStatus,
 		"active_provider": activeProv,
 		"blocks":          blocks,
 		"timestamp":       time.Now().UTC().Format(time.RFC3339),

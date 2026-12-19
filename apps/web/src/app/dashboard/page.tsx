@@ -17,7 +17,9 @@ import { DashboardShell } from '@/components/layout/DashboardShell';
 import { AddWalletModal } from '@/components/dashboard/AddWalletModal';
 import { DepositModal } from '@/components/dashboard/DepositModal';
 import { GatewayWalletModal } from '@/components/dashboard/GatewayWalletModal';
-import { SignetNodeStatusCard } from '@/components/dashboard/SignetNodeStatusCard';
+import { MultiChainAddressPopover } from '@/components/dashboard/MultiChainAddressPopover';
+import { SolanaDepositModal, type SolanaWalletItem } from '@/components/dashboard/SolanaDepositModal';
+import { SolanaWithdrawModal } from '@/components/dashboard/SolanaWithdrawModal';
 import { WithdrawModal } from '@/components/dashboard/WithdrawModal';
 import {
   Badge,
@@ -68,8 +70,11 @@ export default function DashboardPage() {
   const lockVault = useVaultStore((s) => s.lockVault);
   const [mining, setMining] = useState(false);
   const [hideBalance, setHideBalance] = useState(false);
+  const [activeChain, setActiveChain] = useState<'BTC' | 'SOL'>('BTC');
   const [depositOpen, setDepositOpen] = useState(false);
   const [withdrawOpen, setWithdrawOpen] = useState(false);
+  const [solDepositOpen, setSolDepositOpen] = useState(false);
+  const [solWithdrawOpen, setSolWithdrawOpen] = useState(false);
   const [gatewayWalletOpen, setGatewayWalletOpen] = useState(false);
   const [addWalletOpen, setAddWalletOpen] = useState(false);
   const [addWalletMode, setAddWalletMode] = useState<'create' | 'import'>('import');
@@ -101,6 +106,27 @@ export default function DashboardPage() {
     queryFn: () => apiRequest<OverviewResp>('/api/v1/dashboard/overview')
   });
 
+  const { data: solData, refetch: refetchSol } = useQuery({
+    queryKey: ['solana-wallets'],
+    queryFn: () =>
+      apiRequest<{
+        network: string;
+        wallets: SolanaWalletItem[];
+        active_wallet?: SolanaWalletItem | null;
+        paired_wallet_id?: string;
+        paired_fingerprint?: string;
+      }>('/api/v1/solana/wallets')
+  });
+  const activeSolWallet =
+    solData?.active_wallet !== undefined
+      ? solData.active_wallet
+      : (solData?.wallets?.[0] ?? null);
+  const solNetwork = solData?.network ?? (data?.network === 'mainnet' ? 'mainnet-beta' : 'devnet');
+  const btcSegwitAddress =
+    data?.wallet?.accounts?.find((a) => a.purpose === 'bip84')?.primary_address ?? undefined;
+  const btcTaprootAddress =
+    data?.wallet?.accounts?.find((a) => a.purpose === 'bip86')?.primary_address ?? undefined;
+
   const handleMineBlock = async () => {
     setMining(true);
     try {
@@ -118,6 +144,7 @@ export default function DashboardPage() {
     await queryClient.invalidateQueries({ queryKey: ['auth-me'] });
     await queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
     await queryClient.invalidateQueries({ queryKey: ['wallet-me'] });
+    await queryClient.invalidateQueries({ queryKey: ['solana-wallets'] });
     await queryClient.invalidateQueries({ queryKey: ['invoices'] });
     await queryClient.invalidateQueries({ queryKey: ['transactions'] });
     await queryClient.invalidateQueries({ queryKey: ['withdrawals'] });
@@ -174,19 +201,36 @@ export default function DashboardPage() {
           <div>
             <h1 className="text-2xl font-bold tracking-tight">Overview</h1>
             <p className="text-xs text-[var(--fg-muted)]">
-              Ledger-reconciled Bitcoin balances, real-time invoice activity, and settlement metrics.
+              Ledger-reconciled Bitcoin & Solana balances, real-time invoice activity, and settlement metrics.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {(data?.network === 'signet' || data?.network === 'mainnet') && <SignetNodeStatusCard />}
             {data?.network === 'regtest' && (
               <Button type="button" variant="outline" size="sm" onClick={handleMineBlock} disabled={mining}>
                 <Hammer className="h-3.5 w-3.5" /> {mining ? 'Mining...' : 'Mine 1 Regtest Block'}
               </Button>
             )}
-            <Button type="button" variant="secondary" size="sm" onClick={() => refetch()}>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                void refetch();
+                void refetchSol();
+              }}
+            >
               <RefreshCw className="h-3.5 w-3.5" /> Refresh
             </Button>
+            {data?.wallet && (
+              <MultiChainAddressPopover
+                walletLabel={data.wallet.label}
+                masterFingerprint={data.wallet.master_fingerprint}
+                btcSegwitAddress={btcSegwitAddress}
+                btcTaprootAddress={btcTaprootAddress}
+                solanaWallet={activeSolWallet}
+                onUnlockSolana={() => setSolDepositOpen(true)}
+              />
+            )}
             <Button
               type="button"
               variant="primary"
@@ -218,7 +262,33 @@ export default function DashboardPage() {
             <Card className="p-6">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--bg)] p-0.5">
+                      <button
+                        type="button"
+                        data-testid="switch-chain-btc"
+                        onClick={() => setActiveChain('BTC')}
+                        className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                          activeChain === 'BTC'
+                            ? 'bg-[#F7931A] text-slate-950'
+                            : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                        }`}
+                      >
+                        BTC
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="switch-chain-sol"
+                        onClick={() => setActiveChain('SOL')}
+                        className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                          activeChain === 'SOL'
+                            ? 'bg-violet-500 text-white'
+                            : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                        }`}
+                      >
+                        SOL
+                      </button>
+                    </div>
                     <span className="text-sm font-medium text-[var(--fg-muted)]">Estimated Balance</span>
                     <button
                       type="button"
@@ -232,53 +302,111 @@ export default function DashboardPage() {
                       {hideBalance ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>
                   </div>
-                  <div
-                    className="mt-2 text-3xl sm:text-4xl font-semibold tracking-tight tabular-nums leading-tight"
-                    data-testid="total-btc-balance"
-                  >
-                    {hideBalance ? '******** BTC' : `${formatBtcFromSats(data.balances.total_sats)} BTC`}
-                  </div>
-                  <div className="mt-1 text-sm text-[var(--fg-muted)] tabular-nums">
-                    {hideBalance ? '****** sats' : `${formatSats(data.balances.total_sats)} sats`}
-                  </div>
+
+                  {activeChain === 'BTC' ? (
+                    <>
+                      <div
+                        className="mt-2 text-3xl sm:text-4xl font-semibold tracking-tight tabular-nums leading-tight"
+                        data-testid="total-btc-balance"
+                      >
+                        {hideBalance ? '******** BTC' : `${formatBtcFromSats(data.balances.total_sats)} BTC`}
+                      </div>
+                      <div className="mt-1 text-sm text-[var(--fg-muted)] tabular-nums">
+                        {hideBalance ? '****** sats' : `${formatSats(data.balances.total_sats)} sats`}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div
+                        className="mt-2 text-3xl sm:text-4xl font-semibold tracking-tight tabular-nums leading-tight"
+                        data-testid="total-sol-balance"
+                      >
+                        {hideBalance
+                          ? '******** SOL'
+                          : `${activeSolWallet?.sol_balance ?? '0.000000000'} SOL`}
+                      </div>
+                      <div className="mt-1 text-sm text-[var(--fg-muted)] tabular-nums">
+                        {hideBalance
+                          ? '****** USDC'
+                          : `${activeSolWallet?.usdc_balance ?? '0.000000'} USDC (SPL) · ${solNetwork.toUpperCase()}`}
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <Button type="button" variant="secondary" size="sm" onClick={() => setDepositOpen(true)}>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => (activeChain === 'BTC' ? setDepositOpen(true) : setSolDepositOpen(true))}
+                  >
                     <ArrowDownLeft className="h-3.5 w-3.5" /> Deposit
                   </Button>
-                  <Button type="button" variant="primary" size="sm" onClick={() => setWithdrawOpen(true)}>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    onClick={() => (activeChain === 'BTC' ? setWithdrawOpen(true) : setSolWithdrawOpen(true))}
+                  >
                     <ArrowUpRight className="h-3.5 w-3.5" /> Withdraw
                   </Button>
                 </div>
               </div>
 
-              <div className="mt-6 pt-4 border-t border-[var(--border)] grid grid-cols-2 sm:grid-cols-4 gap-4">
-                <div>
-                  <div className="text-xs text-[var(--fg-muted)]">Available (Confirmed)</div>
-                  <div className="mt-1 text-sm font-semibold tracking-tight tabular-nums text-emerald-400">
-                    {hideBalance ? '****** BTC' : `${formatBtcFromSats(data.balances.confirmed_sats)} BTC`}
+              {activeChain === 'BTC' ? (
+                <div className="mt-6 pt-4 border-t border-[var(--border)] grid grid-cols-2 sm:grid-cols-4 gap-4">
+                  <div>
+                    <div className="text-xs text-[var(--fg-muted)]">Available (Confirmed)</div>
+                    <div className="mt-1 text-sm font-semibold tracking-tight tabular-nums text-emerald-400">
+                      {hideBalance ? '****** BTC' : `${formatBtcFromSats(data.balances.confirmed_sats)} BTC`}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs text-[var(--fg-muted)]">Pending (Mempool)</div>
+                    <div className="mt-1 text-sm font-semibold tracking-tight tabular-nums text-amber-400">
+                      {hideBalance ? '****** BTC' : `${formatBtcFromSats(data.balances.unconfirmed_sats)} BTC`}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs text-[var(--fg-muted)]">Total Received</div>
+                    <div className="mt-1 text-sm font-semibold tracking-tight tabular-nums">
+                      {hideBalance ? '****** BTC' : `${formatBtcFromSats(data.balances.total_received_sats)} BTC`}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs text-[var(--fg-muted)]">Total Withdrawn</div>
+                    <div className="mt-1 text-sm font-semibold tracking-tight tabular-nums">
+                      {hideBalance ? '****** BTC' : `${formatBtcFromSats(data.balances.total_withdrawn_sats)} BTC`}
+                    </div>
                   </div>
                 </div>
-                <div>
-                  <div className="text-xs text-[var(--fg-muted)]">Pending (Mempool)</div>
-                  <div className="mt-1 text-sm font-semibold tracking-tight tabular-nums text-amber-400">
-                    {hideBalance ? '****** BTC' : `${formatBtcFromSats(data.balances.unconfirmed_sats)} BTC`}
+              ) : (
+                <div className="mt-6 pt-4 border-t border-[var(--border)] grid grid-cols-2 sm:grid-cols-4 gap-4">
+                  <div>
+                    <div className="text-xs text-[var(--fg-muted)]">SOL Balance</div>
+                    <div className="mt-1 text-sm font-semibold tracking-tight tabular-nums text-emerald-400">
+                      {hideBalance ? '****** SOL' : `${activeSolWallet?.sol_balance ?? '0.000000000'} SOL`}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs text-[var(--fg-muted)]">USDC (SPL)</div>
+                    <div className="mt-1 text-sm font-semibold tracking-tight tabular-nums text-sky-400">
+                      {hideBalance ? '****** USDC' : `${activeSolWallet?.usdc_balance ?? '0.000000'} USDC`}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs text-[var(--fg-muted)]">Cluster</div>
+                    <div className="mt-1 text-sm font-semibold tracking-tight uppercase">{solNetwork}</div>
+                  </div>
+                  <div>
+                    <div className="text-xs text-[var(--fg-muted)]">Wallet Status</div>
+                    <div className="mt-1 text-sm font-semibold tracking-tight">
+                      {activeSolWallet ? 'Watch-Only Ready' : 'Click Deposit to Activate'}
+                    </div>
                   </div>
                 </div>
-                <div>
-                  <div className="text-xs text-[var(--fg-muted)]">Total Received</div>
-                  <div className="mt-1 text-sm font-semibold tracking-tight tabular-nums">
-                    {hideBalance ? '****** BTC' : `${formatBtcFromSats(data.balances.total_received_sats)} BTC`}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-xs text-[var(--fg-muted)]">Total Withdrawn</div>
-                  <div className="mt-1 text-sm font-semibold tracking-tight tabular-nums">
-                    {hideBalance ? '****** BTC' : `${formatBtcFromSats(data.balances.total_withdrawn_sats)} BTC`}
-                  </div>
-                </div>
-              </div>
+              )}
             </Card>
 
             <div className="grid sm:grid-cols-3 gap-4">
@@ -422,6 +550,21 @@ export default function DashboardPage() {
 
       <DepositModal open={depositOpen} onClose={() => setDepositOpen(false)} />
       <WithdrawModal open={withdrawOpen} onClose={() => setWithdrawOpen(false)} />
+      <SolanaDepositModal
+        open={solDepositOpen}
+        onClose={() => setSolDepositOpen(false)}
+        network={solNetwork}
+        wallet={activeSolWallet}
+        walletId={data?.wallet?.id}
+        masterFingerprint={data?.wallet?.master_fingerprint}
+      />
+      <SolanaWithdrawModal
+        open={solWithdrawOpen}
+        onClose={() => setSolWithdrawOpen(false)}
+        network={solNetwork}
+        wallet={activeSolWallet}
+        masterFingerprint={data?.wallet?.master_fingerprint}
+      />
       {data?.wallet && (
         <GatewayWalletModal
           open={gatewayWalletOpen}

@@ -18,7 +18,6 @@ import {
   Menu,
   Moon,
   Palette,
-  Server,
   Settings,
   ShieldAlert,
   ShieldCheck,
@@ -29,19 +28,19 @@ import {
   Webhook,
   X
 } from 'lucide-react';
-import { apiRequest, fetchAuthMe } from '@/lib/api/client';
+import { apiRequest, fetchAuthMe, setCSRFToken } from '@/lib/api/client';
 import { connectGatewayWebSocket } from '@/lib/api/ws';
 import { toast } from '@/lib/stores/toastStore';
 import { useThemeStore } from '@/lib/stores/themeStore';
 import { useVaultStore } from '@/lib/stores/vaultStore';
+import { autoRegisterSolanaFromSeed } from '@/lib/wallet/wallet-manager';
 import { cn, formatBtcFromSats } from '@/lib/utils';
-import { Badge, Button } from '@/components/ui/primitives';
+import { Alert, Badge, Button, Input, Label, Modal } from '@/components/ui/primitives';
 
 const NAV_ITEMS = [
   { href: '/dashboard', label: 'Overview', icon: LayoutDashboard },
   { href: '/invoices', label: 'Invoices', icon: FileText },
   { href: '/transactions', label: 'Transactions', icon: Activity },
-  { href: '/node', label: 'Node Status', icon: Server },
   { href: '/api-keys', label: 'API Keys', icon: KeyRound },
   { href: '/ip-allowlist', label: 'IP Allowlist', icon: Globe },
   { href: '/webhooks', label: 'Webhooks', icon: Webhook },
@@ -62,10 +61,17 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [unlockOpen, setUnlockOpen] = useState(false);
+  const [unlockPassword, setUnlockPassword] = useState('');
+  const [unlockPassphrase, setUnlockPassphrase] = useState('');
+  const [showUnlockPassphrase, setShowUnlockPassphrase] = useState(false);
+  const [unlockBusy, setUnlockBusy] = useState(false);
+  const [unlockError, setUnlockError] = useState('');
   const loggingOutRef = useRef(false);
+  const redirectingRef = useRef(false);
 
   const { theme, toggleTheme } = useThemeStore();
-  const { isUnlocked, lockVault, wsConnected, setWsConnected } = useVaultStore();
+  const { isUnlocked, lockVault, unlockMasterVault, wsConnected, setWsConnected } = useVaultStore();
 
   const { data: me, isLoading, isError } = useQuery({
     queryKey: ['auth-me'],
@@ -74,13 +80,19 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   });
 
   useEffect(() => {
-    if (loggingOutRef.current) return;
+    if (loggingOutRef.current || redirectingRef.current) return;
     if (!isLoading && isError) {
-      router.replace('/login');
+      redirectingRef.current = true;
+      setCSRFToken('');
+      lockVault();
+      queryClient.setQueryData(['auth-me'], null);
+      queryClient.removeQueries({ queryKey: ['auth-me'] });
+      router.replace('/login?reason=session_expired');
     } else if (!isLoading && me && !me.has_wallet) {
+      redirectingRef.current = true;
       router.replace('/onboarding');
     }
-  }, [isLoading, isError, me, router]);
+  }, [isLoading, isError, lockVault, me, queryClient, router]);
 
   useEffect(() => {
     if (!me?.has_wallet) return;
@@ -123,6 +135,45 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
     });
     return disconnect;
   }, [me?.has_wallet, me?.wallet?.id, queryClient, router, setWsConnected]);
+
+  const handleQuickUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!me) return;
+    setUnlockError('');
+    setUnlockBusy(true);
+    try {
+      await unlockMasterVault(
+        unlockPassword,
+        me.wallet?.master_fingerprint,
+        showUnlockPassphrase ? unlockPassphrase : ''
+      );
+      const unlockedSeed = useVaultStore.getState().seed;
+      if (unlockedSeed) {
+        await autoRegisterSolanaFromSeed(
+          unlockedSeed,
+          me.wallet?.label ?? 'Primary Wallet',
+          me.network,
+          {
+            walletId: me.wallet?.id,
+            masterFingerprint: me.wallet?.master_fingerprint
+          }
+        );
+        await queryClient.invalidateQueries({ queryKey: ['solana-wallets'] });
+      }
+      setUnlockPassword('');
+      setUnlockPassphrase('');
+      setShowUnlockPassphrase(false);
+      setUnlockOpen(false);
+      toast({
+        title: 'Master Vault Unlocked',
+        description: 'Bitcoin & Solana addresses are ready in memory for this session.'
+      });
+    } catch (err) {
+      setUnlockError(err instanceof Error ? err.message : 'Incorrect wallet vault password.');
+    } finally {
+      setUnlockBusy(false);
+    }
+  };
 
   const handleLogout = async () => {
     loggingOutRef.current = true;
@@ -190,9 +241,21 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
               <Unlock className="h-3.5 w-3.5" /> Unlocked (Lock)
             </button>
           ) : (
-            <span className="inline-flex items-center gap-1 text-[var(--fg-muted)]">
+            <button
+              type="button"
+              data-testid="sidebar-unlock-vault-btn"
+              onClick={() => {
+                setUnlockError('');
+                setUnlockPassword('');
+                setUnlockPassphrase('');
+                setShowUnlockPassphrase(false);
+                setUnlockOpen(true);
+                setMobileOpen(false);
+              }}
+              className="inline-flex items-center gap-1 text-[var(--fg-muted)] hover:text-[#F7931A] hover:underline cursor-pointer"
+            >
               <Lock className="h-3.5 w-3.5" /> Locked
-            </span>
+            </button>
           )}
         </div>
         <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--surface-muted)] px-3 py-2">
@@ -279,6 +342,81 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
 
         <main className="flex-1 p-4 lg:p-8 max-w-7xl w-full mx-auto">{children}</main>
       </div>
+
+      <Modal
+        open={unlockOpen}
+        onClose={() => {
+          if (!unlockBusy) {
+            setUnlockOpen(false);
+            setUnlockPassword('');
+            setUnlockPassphrase('');
+            setShowUnlockPassphrase(false);
+            setUnlockError('');
+          }
+        }}
+        title="Unlock Master Vault"
+        maxWidthClass="max-w-md"
+      >
+        <form onSubmit={handleQuickUnlock} autoComplete="off" className="space-y-4">
+          <p className="text-xs text-[var(--fg-muted)]">
+            Unlock your local encrypted vault once to enable signing and automatically sync your paired Solana address. Your password and seed stay in memory only.
+          </p>
+          {unlockError && <Alert tone="danger">{unlockError}</Alert>}
+          <div className="space-y-1.5">
+            <Label htmlFor="sidebar-master-vault-pw">Master Vault Password</Label>
+            <Input
+              id="sidebar-master-vault-pw"
+              name="sidebar_master_vault_pw"
+              type="password"
+              autoComplete="new-password"
+              required
+              placeholder="Enter your master vault password"
+              value={unlockPassword}
+              onChange={(e) => setUnlockPassword(e.target.value)}
+            />
+          </div>
+          <div className="block">
+            <button
+              type="button"
+              onClick={() => {
+                setShowUnlockPassphrase((v) => !v);
+                if (showUnlockPassphrase) setUnlockPassphrase('');
+              }}
+              className="text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg)] underline cursor-pointer"
+            >
+              {showUnlockPassphrase ? 'Hide BIP39 passphrase' : 'I use an optional BIP39 passphrase'}
+            </button>
+          </div>
+          {showUnlockPassphrase && (
+            <div className="space-y-1.5">
+              <Label htmlFor="sidebar-master-vault-bip39">BIP39 Passphrase</Label>
+              <Input
+                id="sidebar-master-vault-bip39"
+                name="sidebar_master_vault_bip39"
+                type="password"
+                autoComplete="new-password"
+                placeholder="Only if you set one when creating this wallet"
+                value={unlockPassphrase}
+                onChange={(e) => setUnlockPassphrase(e.target.value)}
+              />
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-1">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={unlockBusy}
+              onClick={() => setUnlockOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" size="sm" disabled={unlockBusy}>
+              <Unlock className="h-3.5 w-3.5" /> {unlockBusy ? 'Unlocking...' : 'Unlock Vault'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

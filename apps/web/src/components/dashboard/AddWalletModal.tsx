@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
 import { apiRequest } from '@/lib/api/client';
+import { autoRegisterSolanaFromSeed } from '@/lib/wallet/wallet-manager';
 import type { WalletSummary } from '@/lib/api/schemas';
 import { deriveAllPhantomAccountsFromSeed, zeroBytes } from '@/lib/bitcoin/derivation';
 import {
@@ -13,7 +14,8 @@ import {
   type MnemonicWordCount
 } from '@/lib/bitcoin/mnemonic';
 import type { BitcoinNetwork } from '@/lib/bitcoin/networks';
-import { createAndStoreVault } from '@/lib/bitcoin/vault';
+import { createAndStoreVault, listVaultMetadata, unlockVault } from '@/lib/bitcoin/vault';
+import { useVaultStore } from '@/lib/stores/vaultStore';
 import {
   Alert,
   Button,
@@ -54,6 +56,8 @@ export function AddWalletModal({
 
   const [vaultPassword, setVaultPassword] = useState('');
   const [vaultPasswordConfirm, setVaultPasswordConfirm] = useState('');
+  const [hasExistingLocalVaults, setHasExistingLocalVaults] = useState(false);
+  const [existingFirstVaultId, setExistingFirstVaultId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -78,6 +82,15 @@ export function AddWalletModal({
         setGeneratedMnemonic('');
         setWords(Array<string>(24).fill(''));
       }
+      void listVaultMetadata()
+        .then((metas) => {
+          setHasExistingLocalVaults(metas.length > 0);
+          setExistingFirstVaultId(metas[0]?.walletId ?? null);
+        })
+        .catch(() => {
+          setHasExistingLocalVaults(false);
+          setExistingFirstVaultId(null);
+        });
       return;
     }
 
@@ -189,54 +202,7 @@ export function AddWalletModal({
     return words.slice(0, wordCount).map((w) => w.trim().toLowerCase()).join(' ');
   };
 
-  const handleContinue = () => {
-    setError('');
-    if (mode === 'import') {
-      const activeWords = words.slice(0, wordCount).map((w) => w.trim().toLowerCase());
-      if (activeWords.some((w) => w.length === 0)) {
-        setError(`Please fill in all ${wordCount} BIP39 recovery words.`);
-        return;
-      }
-    }
-    const check = validateWalletMnemonic(getCurrentMnemonicPhrase());
-    if (!check.valid) {
-      setError(check.error ?? 'Invalid BIP39 recovery phrase.');
-      return;
-    }
-    if (!ackRisk) {
-      setError('Please acknowledge that losing your recovery phrase means losing wallet access.');
-      return;
-    }
-
-    if (mode === 'import') {
-      const normalized = check.normalized.split(' ');
-      setWords((prev) => {
-        const next = [...prev];
-        for (let i = 0; i < normalized.length; i++) {
-          next[i] = normalized[i] ?? '';
-        }
-        return next;
-      });
-    } else {
-      setGeneratedMnemonic(check.normalized);
-    }
-
-    setSlideDir('forward');
-    setStep('password');
-  };
-
-  const handleSubmitWallet = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    if (vaultPassword.length < 8) {
-      setError('Local vault password must be at least 8 characters.');
-      return;
-    }
-    if (vaultPassword !== vaultPasswordConfirm) {
-      setError('Passwords do not match.');
-      return;
-    }
-
+  const persistWalletWithPassword = async (passwordToUse: string) => {
     const check = validateWalletMnemonic(getCurrentMnemonicPhrase());
     if (!check.valid) {
       setError(check.error ?? 'Invalid BIP39 recovery phrase.');
@@ -275,10 +241,11 @@ export function AddWalletModal({
 
       const defaultName = mode === 'create' ? 'New Wallet' : 'Secondary Wallet';
       const walletLabel = label.trim() || defaultName;
+      const solSeedForAuto = await mnemonicToMasterSeed(check.normalized, passphrase);
       await createAndStoreVault({
         label: walletLabel,
         mnemonic: check.normalized,
-        password: vaultPassword,
+        password: passwordToUse,
         passphrase,
         defaultNetwork: network
       });
@@ -298,6 +265,15 @@ export function AddWalletModal({
         }
       );
 
+      try {
+        await autoRegisterSolanaFromSeed(solSeedForAuto, walletLabel, network, {
+          walletId: res.wallet.id,
+          masterFingerprint: fingerprint
+        });
+      } finally {
+        zeroBytes(solSeedForAuto);
+      }
+
       setWords(Array<string>(24).fill(''));
       setGeneratedMnemonic('');
       setPassphrase('');
@@ -307,6 +283,7 @@ export function AddWalletModal({
       await queryClient.invalidateQueries({ queryKey: ['auth-me'] });
       await queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
       await queryClient.invalidateQueries({ queryKey: ['wallet-me'] });
+      await queryClient.invalidateQueries({ queryKey: ['solana-wallets'] });
 
       onClose();
       onWalletCreated?.(res.wallet);
@@ -315,6 +292,77 @@ export function AddWalletModal({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleContinue = () => {
+    setError('');
+    if (mode === 'import') {
+      const activeWords = words.slice(0, wordCount).map((w) => w.trim().toLowerCase());
+      if (activeWords.some((w) => w.length === 0)) {
+        setError(`Please fill in all ${wordCount} BIP39 recovery words.`);
+        return;
+      }
+    }
+    const check = validateWalletMnemonic(getCurrentMnemonicPhrase());
+    if (!check.valid) {
+      setError(check.error ?? 'Invalid BIP39 recovery phrase.');
+      return;
+    }
+    if (!ackRisk) {
+      setError('Please acknowledge that losing your recovery phrase means losing wallet access.');
+      return;
+    }
+
+    if (mode === 'import') {
+      const normalized = check.normalized.split(' ');
+      setWords((prev) => {
+        const next = [...prev];
+        for (let i = 0; i < normalized.length; i++) {
+          next[i] = normalized[i] ?? '';
+        }
+        return next;
+      });
+    } else {
+      setGeneratedMnemonic(check.normalized);
+    }
+
+    // If Master Vault Password is already unlocked in memory, skip password step completely (Phantom UX).
+    const activeMasterPw = useVaultStore.getState().masterPassword;
+    if (activeMasterPw) {
+      void persistWalletWithPassword(activeMasterPw);
+      return;
+    }
+
+    setSlideDir('forward');
+    setStep('password');
+  };
+
+  const handleSubmitWallet = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (vaultPassword.length < 8) {
+      setError('Master vault password must be at least 8 characters.');
+      return;
+    }
+    if (!hasExistingLocalVaults && vaultPassword !== vaultPasswordConfirm) {
+      setError('Passwords do not match.');
+      return;
+    }
+
+    if (hasExistingLocalVaults && existingFirstVaultId) {
+      setSubmitting(true);
+      try {
+        await unlockVault(existingFirstVaultId, vaultPassword);
+        await useVaultStore.getState().unlockWithPassword(existingFirstVaultId, vaultPassword);
+      } catch (err) {
+        setSubmitting(false);
+        setError(err instanceof Error ? err.message : 'Incorrect Master Vault Password.');
+        return;
+      }
+      setSubmitting(false);
+    }
+
+    await persistWalletWithPassword(vaultPassword);
   };
 
   const generatedWords = generatedMnemonic ? generatedMnemonic.split(' ') : [];
@@ -463,6 +511,7 @@ export function AddWalletModal({
                 <Input
                   id="add-wallet-passphrase"
                   type="password"
+                  autoComplete="new-password"
                   value={passphrase}
                   onChange={(e) => setPassphrase(e.target.value)}
                   placeholder="Optional advanced 25th-word passphrase"
@@ -490,32 +539,42 @@ export function AddWalletModal({
               </div>
             </>
           ) : (
-            <form onSubmit={handleSubmitWallet} className="space-y-4">
+            <form onSubmit={handleSubmitWallet} autoComplete="off" className="space-y-4">
               <p className="text-xs text-[var(--fg-muted)]">
-                Your mnemonic will be encrypted locally with PBKDF2-SHA256 (600,000 rounds) + AES-256-GCM inside IndexedDB.
+                {hasExistingLocalVaults
+                  ? 'Enter your existing Master Vault Password to encrypt this wallet with the same password (BTC & SOL derived automatically).'
+                  : 'Set one Master Vault Password to encrypt all wallets locally with PBKDF2-SHA256 (600,000 rounds) + AES-256-GCM inside IndexedDB.'}
               </p>
               <div>
-                <Label htmlFor="add-vault-pass">Vault Password (min 8 characters)</Label>
+                <Label htmlFor="add-vault-pass">
+                  {hasExistingLocalVaults
+                    ? 'Enter Your Master Vault Password'
+                    : 'Set Master Vault Password (min 8 characters)'}
+                </Label>
                 <Input
                   id="add-vault-pass"
                   type="password"
+                  autoComplete="new-password"
                   value={vaultPassword}
                   onChange={(e) => setVaultPassword(e.target.value)}
                   minLength={8}
                   required
                 />
               </div>
-              <div>
-                <Label htmlFor="add-vault-pass-confirm">Confirm Vault Password</Label>
-                <Input
-                  id="add-vault-pass-confirm"
-                  type="password"
-                  value={vaultPasswordConfirm}
-                  onChange={(e) => setVaultPasswordConfirm(e.target.value)}
-                  minLength={8}
-                  required
-                />
-              </div>
+              {!hasExistingLocalVaults && (
+                <div>
+                  <Label htmlFor="add-vault-pass-confirm">Confirm Master Vault Password</Label>
+                  <Input
+                    id="add-vault-pass-confirm"
+                    type="password"
+                    autoComplete="new-password"
+                    value={vaultPasswordConfirm}
+                    onChange={(e) => setVaultPasswordConfirm(e.target.value)}
+                    minLength={8}
+                    required
+                  />
+                </div>
+              )}
               <div className="flex justify-between pt-2">
                 <Button
                   type="button"

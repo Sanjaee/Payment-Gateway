@@ -74,11 +74,18 @@ export async function apiRequest<T>(
 }
 
 export async function fetchAuthMe(): Promise<AuthMeResponse> {
-  const raw = await apiRequest<unknown>('/api/v1/auth/me');
-  const parsed = AuthMeSchema.parse(raw);
-  setCSRFToken(parsed.csrf_token);
-  if (!parsed.user.email.endsWith('@wallet.local')) {
-    saveLastLogin({ email: parsed.user.email, fullName: parsed.user.full_name });
+  try {
+    const raw = await apiRequest<unknown>('/api/v1/auth/me');
+    const parsed = AuthMeSchema.parse(raw);
+    setCSRFToken(parsed.csrf_token);
+    if (!parsed.user.email.endsWith('@wallet.local')) {
+      saveLastLogin({ email: parsed.user.email, fullName: parsed.user.full_name });
+    }
+    return parsed;
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      setCSRFToken('');
+    }
+    throw err;
   }
-  return parsed;
 }

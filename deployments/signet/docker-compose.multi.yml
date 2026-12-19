@@ -1,0 +1,230 @@
+# Local Multi-Chain Test Stack: Bitcoin Signet (multi-provider) + Solana Devnet
+# NO local bitcoind and NO local Solana validator — lightweight, fast, realtime!
+# Usage:
+#   docker compose -f deployments/signet/docker-compose.multi.yml --env-file deployments/signet/.env up -d --build
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: btc-gateway-signet-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-btcgateway}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:-btcgateway_signet}
+    volumes:
+      - signet_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-btcgateway} -d ${POSTGRES_DB:-btcgateway_signet}']
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    container_name: btc-gateway-signet-redis
+    restart: unless-stopped
+    command: ['redis-server', '--appendonly', 'yes', '--requirepass', '${REDIS_PASSWORD:?REDIS_PASSWORD must be set}']
+    volumes:
+      - signet_redis_data:/data
+    healthcheck:
+      test: ['CMD-SHELL', 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping']
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  api:
+    build:
+      context: ../../services/api
+      dockerfile: Dockerfile
+    container_name: btc-gateway-signet-api
+    restart: unless-stopped
+    dns:
+      - '1.1.1.1'
+      - '8.8.8.8'
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    entrypoint: ['/usr/local/bin/api']
+    environment:
+      APP_ENV_NETWORK: signet
+      MAINNET_ENABLED: 'false'
+      BTC_PROVIDER_MODE: multi
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
+      REDIS_URL: ${REDIS_URL:?REDIS_URL must be set}
+      QUICKNODE_BTC_RPC_URL: ${QUICKNODE_BTC_RPC_URL:-}
+      QUICKNODE_BTC_PRIORITY: ${QUICKNODE_BTC_PRIORITY:-100}
+      NOWNODES_API_KEY: ${NOWNODES_API_KEY:-}
+      NOWNODES_BTC_RPC_URL: ${NOWNODES_BTC_RPC_URL:-}
+      NOWNODES_BLOCKBOOK_URL: ${NOWNODES_BLOCKBOOK_URL:-}
+      NOWNODES_BTC_PRIORITY: ${NOWNODES_BTC_PRIORITY:-80}
+      MEMPOOL_API_URL: ${MEMPOOL_API_URL:-https://mempool.space/signet/api}
+      MEMPOOL_WS_URL: ${MEMPOOL_WS_URL:-wss://mempool.space/signet/api/v1/ws}
+      MEMPOOL_PRIORITY: ${MEMPOOL_PRIORITY:-60}
+      BLOCKSTREAM_API_URL: ${BLOCKSTREAM_API_URL:-https://blockstream.info/signet/api}
+      BLOCKSTREAM_PRIORITY: ${BLOCKSTREAM_PRIORITY:-70}
+      PROVIDER_MAX_LAG_BLOCKS: ${PROVIDER_MAX_LAG_BLOCKS:-2}
+      PROVIDER_HEALTH_INTERVAL_SECONDS: ${PROVIDER_HEALTH_INTERVAL_SECONDS:-20}
+      PROVIDER_SWITCH_COOLDOWN_SECONDS: ${PROVIDER_SWITCH_COOLDOWN_SECONDS:-30}
+      PROVIDER_HYSTERESIS_MARGIN: ${PROVIDER_HYSTERESIS_MARGIN:-10}
+      PROVIDER_WORKER_COUNT: ${PROVIDER_WORKER_COUNT:-2}
+      PROVIDER_QUEUE_SIZE: ${PROVIDER_QUEUE_SIZE:-512}
+      # Solana Devnet (public RPC for local testing; override with Helius/QuickNode in .env anytime)
+      SOL_PROVIDER_MODE: multi
+      SOL_NETWORK: devnet
+      SOL_PRIMARY_PROVIDER: ${SOL_PRIMARY_PROVIDER:-quicknode}
+      SOL_HELIUS_RPC_URL: ${SOL_HELIUS_RPC_URL:-}
+      SOL_HELIUS_WS_URL: ${SOL_HELIUS_WS_URL:-}
+      SOL_HELIUS_API_KEY: ${SOL_HELIUS_API_KEY:-}
+      SOL_QUICKNODE_RPC_URL: ${SOL_QUICKNODE_RPC_URL:-https://api.devnet.solana.com}
+      SOL_QUICKNODE_WS_URL: ${SOL_QUICKNODE_WS_URL:-wss://api.devnet.solana.com}
+      SOL_TRITON_RPC_URL: ${SOL_TRITON_RPC_URL:-}
+      SOL_TRITON_WS_URL: ${SOL_TRITON_WS_URL:-}
+      SOL_MAX_SLOT_LAG: ${SOL_MAX_SLOT_LAG:-150}
+      SOL_WEBHOOK_SECRET: ${SOL_WEBHOOK_SECRET:-}
+      CHAIN_EVENT_WORKERS: ${CHAIN_EVENT_WORKERS:-2}
+      CHAIN_EVENT_QUEUE_SIZE: ${CHAIN_EVENT_QUEUE_SIZE:-512}
+      CHAIN_RECONCILIATION_ENABLED: 'true'
+      CHAIN_RECONCILIATION_INTERVAL_SECONDS: ${CHAIN_RECONCILIATION_INTERVAL_SECONDS:-20}
+      METRICS_ENABLED: 'true'
+      API_LISTEN_ADDR: :8081
+      ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-http://localhost:3000}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3000}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?GOOGLE_CLIENT_ID must be set}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:?GOOGLE_CLIENT_SECRET must be set}
+      GOOGLE_REDIRECT_URL: ${GOOGLE_REDIRECT_URL:-http://localhost:3000/api/v1/auth/google/callback}
+      OAUTH_REGTEST_STUB_ENABLED: 'false'
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET must be set}
+      WEBHOOK_ENC_KEY: ${WEBHOOK_ENC_KEY:?WEBHOOK_ENC_KEY must be set}
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      EXCHANGE_RATE_MODE: ${EXCHANGE_RATE_MODE:-live}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      PLATFORM_FEE_BPS: ${PLATFORM_FEE_BPS:-0}
+      PLATFORM_TREASURY_XPUB: ${PLATFORM_TREASURY_XPUB:-}
+      PLATFORM_FEE_MIN_SATS: ${PLATFORM_FEE_MIN_SATS:-546}
+      MAX_SINGLE_WITHDRAWAL_SATS: ${MAX_SINGLE_WITHDRAWAL_SATS:-0}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:8081/health >/dev/null || exit 1']
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  listener:
+    build:
+      context: ../../services/api
+      dockerfile: Dockerfile
+    container_name: btc-gateway-signet-listener
+    restart: unless-stopped
+    dns:
+      - '1.1.1.1'
+      - '8.8.8.8'
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    entrypoint: ['/usr/local/bin/listener']
+    environment:
+      APP_ENV_NETWORK: signet
+      MAINNET_ENABLED: 'false'
+      BTC_PROVIDER_MODE: multi
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
+      REDIS_URL: ${REDIS_URL:?REDIS_URL must be set}
+      QUICKNODE_BTC_RPC_URL: ${QUICKNODE_BTC_RPC_URL:-}
+      QUICKNODE_BTC_PRIORITY: ${QUICKNODE_BTC_PRIORITY:-100}
+      NOWNODES_API_KEY: ${NOWNODES_API_KEY:-}
+      NOWNODES_BTC_RPC_URL: ${NOWNODES_BTC_RPC_URL:-}
+      NOWNODES_BLOCKBOOK_URL: ${NOWNODES_BLOCKBOOK_URL:-}
+      NOWNODES_BTC_PRIORITY: ${NOWNODES_BTC_PRIORITY:-80}
+      MEMPOOL_API_URL: ${MEMPOOL_API_URL:-https://mempool.space/signet/api}
+      MEMPOOL_WS_URL: ${MEMPOOL_WS_URL:-wss://mempool.space/signet/api/v1/ws}
+      MEMPOOL_PRIORITY: ${MEMPOOL_PRIORITY:-60}
+      BLOCKSTREAM_API_URL: ${BLOCKSTREAM_API_URL:-https://blockstream.info/signet/api}
+      BLOCKSTREAM_PRIORITY: ${BLOCKSTREAM_PRIORITY:-70}
+      PROVIDER_MAX_LAG_BLOCKS: ${PROVIDER_MAX_LAG_BLOCKS:-2}
+      PROVIDER_HEALTH_INTERVAL_SECONDS: ${PROVIDER_HEALTH_INTERVAL_SECONDS:-20}
+      PROVIDER_SWITCH_COOLDOWN_SECONDS: ${PROVIDER_SWITCH_COOLDOWN_SECONDS:-30}
+      PROVIDER_HYSTERESIS_MARGIN: ${PROVIDER_HYSTERESIS_MARGIN:-10}
+      PROVIDER_WORKER_COUNT: ${PROVIDER_WORKER_COUNT:-2}
+      PROVIDER_QUEUE_SIZE: ${PROVIDER_QUEUE_SIZE:-512}
+      SOL_PROVIDER_MODE: multi
+      SOL_NETWORK: devnet
+      SOL_PRIMARY_PROVIDER: ${SOL_PRIMARY_PROVIDER:-quicknode}
+      SOL_HELIUS_RPC_URL: ${SOL_HELIUS_RPC_URL:-}
+      SOL_HELIUS_WS_URL: ${SOL_HELIUS_WS_URL:-}
+      SOL_HELIUS_API_KEY: ${SOL_HELIUS_API_KEY:-}
+      SOL_QUICKNODE_RPC_URL: ${SOL_QUICKNODE_RPC_URL:-https://api.devnet.solana.com}
+      SOL_QUICKNODE_WS_URL: ${SOL_QUICKNODE_WS_URL:-wss://api.devnet.solana.com}
+      SOL_TRITON_RPC_URL: ${SOL_TRITON_RPC_URL:-}
+      SOL_TRITON_WS_URL: ${SOL_TRITON_WS_URL:-}
+      SOL_MAX_SLOT_LAG: ${SOL_MAX_SLOT_LAG:-150}
+      CHAIN_EVENT_WORKERS: ${CHAIN_EVENT_WORKERS:-2}
+      CHAIN_EVENT_QUEUE_SIZE: ${CHAIN_EVENT_QUEUE_SIZE:-512}
+      CHAIN_RECONCILIATION_ENABLED: 'true'
+      CHAIN_RECONCILIATION_INTERVAL_SECONDS: ${CHAIN_RECONCILIATION_INTERVAL_SECONDS:-20}
+      ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-http://localhost:3000}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3000}
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET must be set}
+      WEBHOOK_ENC_KEY: ${WEBHOOK_ENC_KEY:?WEBHOOK_ENC_KEY must be set}
+      SCANNER_POLL_INTERVAL_SECONDS: ${SCANNER_POLL_INTERVAL_SECONDS:-10}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_started
+
+  web:
+    build:
+      context: ../../apps/web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ''
+        NEXT_PUBLIC_APP_NETWORK: signet
+    container_name: btc-gateway-signet-web
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOSTNAME: 0.0.0.0
+      NEXT_PUBLIC_API_BASE_URL: ''
+      NEXT_PUBLIC_APP_NETWORK: signet
+    depends_on:
+      api:
+        condition: service_started
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: btc-gateway-signet-nginx
+    restart: unless-stopped
+    ports:
+      - '${SIGNET_HTTP_PORT:-3000}:80'
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      web:
+        condition: service_started
+      api:
+        condition: service_started
+
+volumes:
+  signet_pg_data:
+  signet_redis_data:

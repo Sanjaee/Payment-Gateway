@@ -87,6 +87,44 @@ func (s *Server) handleHealthBitcoin(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleHealthSolana(w http.ResponseWriter, r *http.Request) {
+	if s.solMgr == nil || s.solMgr.Mode() == "disabled" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":           "disabled",
+			"chain":            "solana",
+			"network":          s.cfg.SolNetwork,
+			"provider_mode":    "disabled",
+			"healthy_count":    0,
+			"total_count":      0,
+			"providers":        []any{},
+			"message":          "Configure SOL_HELIUS_RPC_URL or SOL_QUICKNODE_RPC_URL to enable Solana monitoring",
+		})
+		return
+	}
+	snap := s.solMgr.Snapshot()
+	status := "healthy"
+	code := http.StatusOK
+	if snap.HealthyCount == 0 {
+		status = "degraded"
+		code = http.StatusServiceUnavailable
+	}
+	writeJSON(w, code, map[string]any{
+		"status":          status,
+		"chain":           "solana",
+		"network":         snap.Network,
+		"provider_mode":   snap.Mode,
+		"active_provider": snap.ActiveProvider,
+		"verified_slot":   snap.VerifiedSlot,
+		"finalized_slot":  snap.FinalizedSlot,
+		"healthy_count":   snap.HealthyCount,
+		"total_count":     snap.TotalCount,
+		"failover_count":  snap.FailoverCount,
+		"ws_connected":    snap.WSConnected,
+		"providers":       sanitizeSolanaProviders(snap.Providers),
+		"updated_at":      snap.UpdatedAt.Format(time.RFC3339),
+	})
+}
+
 func (s *Server) handleHealthProviders(w http.ResponseWriter, r *http.Request) {
 	if s.providerMgr == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
@@ -223,8 +261,27 @@ func (s *Server) handleNetworkStatus(w http.ResponseWriter, r *http.Request) {
 		recentReconciles = []repository.ReconciliationJobRecord{}
 	}
 
+	var solPayload map[string]any
+	if s.solMgr != nil {
+		ss := s.solMgr.Snapshot()
+		solPayload = map[string]any{
+			"chain":           "solana",
+			"network":         ss.Network,
+			"mode":            ss.Mode,
+			"active_provider": ss.ActiveProvider,
+			"verified_slot":   ss.VerifiedSlot,
+			"finalized_slot":  ss.FinalizedSlot,
+			"healthy_count":   ss.HealthyCount,
+			"total_count":     ss.TotalCount,
+			"failover_count":  ss.FailoverCount,
+			"ws_connected":    ss.WSConnected,
+			"providers":       sanitizeSolanaProviders(ss.Providers),
+		}
+	}
+
 	payload := map[string]any{
 		"network":                s.cfg.Network,
+		"solana":                 solPayload,
 		"provider_mode":          s.cfg.ProviderMode,
 		"active_provider":        snap.ActiveProvider,
 		"verified_height":        snap.VerifiedHeight,
@@ -293,6 +350,34 @@ func sanitizePublicProviders(in []provider.ProviderHealth) []map[string]any {
 			"requests_failed": p.RequestsFailed,
 			"rate_limit_hits": p.RateLimitHits,
 			"capabilities":    p.Capabilities,
+			"last_checked_at": p.LastCheckedAt.Format(time.RFC3339),
+		})
+	}
+	return out
+}
+
+func sanitizeSolanaProviders(in []provider.SolanaProviderHealth) []map[string]any {
+	out := make([]map[string]any, 0, len(in))
+	for _, p := range in {
+		out = append(out, map[string]any{
+			"name":            p.Name,
+			"kind":            p.Kind,
+			"endpoint_label":  provider.RedactEndpointURL(p.EndpointLabel),
+			"status":          p.Status,
+			"score":           p.Score,
+			"priority":        p.Priority,
+			"is_active":       p.IsActive,
+			"confirmed_slot":  p.ConfirmedSlot,
+			"finalized_slot":  p.FinalizedSlot,
+			"lag_slots":       p.LagSlots,
+			"latency_ms":      p.LatencyMS,
+			"ws_connected":    p.WSConnected,
+			"slot_consistent": p.SlotConsistent,
+			"circuit_state":   p.CircuitState,
+			"success_rate":    p.SuccessRate,
+			"requests_total":  p.RequestsTotal,
+			"requests_failed": p.RequestsFailed,
+			"rate_limit_hits": p.RateLimitHits,
 			"last_checked_at": p.LastCheckedAt.Format(time.RFC3339),
 		})
 	}

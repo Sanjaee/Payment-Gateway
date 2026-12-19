@@ -103,6 +103,10 @@ func (s *Server) handleDashboardCreateInvoice(w http.ResponseWriter, r *http.Req
 	u, _ := auth.SessionUserFromContext(r.Context())
 	var req struct {
 		ExternalID  string          `json:"external_id"`
+		OrderID     string          `json:"order_id"`
+		Chain       string          `json:"chain"`
+		Network     string          `json:"network"`
+		Asset       string          `json:"asset"`
 		Amount      json.RawMessage `json:"amount"`
 		Currency    string          `json:"currency"`
 		Description string          `json:"description"`
@@ -114,9 +118,35 @@ func (s *Server) handleDashboardCreateInvoice(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
+	if strings.TrimSpace(req.ExternalID) == "" && strings.TrimSpace(req.OrderID) != "" {
+		req.ExternalID = strings.TrimSpace(req.OrderID)
+	}
 	amtStr := strings.Trim(strings.TrimSpace(string(req.Amount)), `"`)
 	if amtStr == "" || amtStr == "null" {
 		writeError(w, http.StatusBadRequest, "missing_amount", "amount is required")
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(req.Chain), "solana") {
+		asset := req.Asset
+		if asset == "" {
+			asset = req.Currency
+		}
+		solRec, status, errCode, errMsg := s.handleCreateSolanaInvoiceCore(r, repository.CreateMultiChainInvoiceInput{
+			MerchantID:      u.MerchantID,
+			UserID:          u.UserID,
+			ExternalID:      req.ExternalID,
+			Network:         req.Network,
+			Asset:           asset,
+			ExpectedDisplay: amtStr,
+			Description:     req.Description,
+			SuccessURL:      req.SuccessURL,
+			CancelURL:       req.CancelURL,
+		})
+		if errCode != "" {
+			writeError(w, status, errCode, errMsg)
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{"invoice": solRec})
 		return
 	}
 

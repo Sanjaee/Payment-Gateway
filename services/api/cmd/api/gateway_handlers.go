@@ -46,6 +46,10 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 
 	var req struct {
 		ExternalID  string          `json:"external_id"`
+		OrderID     string          `json:"order_id"`
+		Chain       string          `json:"chain"`
+		Network     string          `json:"network"`
+		Asset       string          `json:"asset"`
 		Amount      json.RawMessage `json:"amount"`
 		Currency    string          `json:"currency"`
 		Mode        string          `json:"mode"`
@@ -60,6 +64,65 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
+	if strings.TrimSpace(req.ExternalID) == "" && strings.TrimSpace(req.OrderID) != "" {
+		req.ExternalID = strings.TrimSpace(req.OrderID)
+	}
+	chainCode := strings.ToLower(strings.TrimSpace(req.Chain))
+	if chainCode != "" && chainCode != "bitcoin" && chainCode != "solana" {
+		writeError(w, http.StatusBadRequest, "invalid_chain", "chain must be bitcoin or solana")
+		return
+	}
+	amtStr := strings.Trim(strings.TrimSpace(string(req.Amount)), `"`)
+	if amtStr == "" || amtStr == "null" {
+		writeError(w, http.StatusBadRequest, "missing_amount", "amount is required")
+		return
+	}
+	if chainCode == "solana" {
+		asset := req.Asset
+		if asset == "" {
+			asset = req.Currency
+		}
+		solRec, status, errCode, errMsg := s.handleCreateSolanaInvoiceCore(r, repository.CreateMultiChainInvoiceInput{
+			MerchantID:      apiKey.MerchantID,
+			UserID:          apiKey.UserID,
+			ExternalID:      req.ExternalID,
+			Network:         req.Network,
+			Asset:           asset,
+			ExpectedDisplay: amtStr,
+			Description:     req.Description,
+			SuccessURL:      req.SuccessURL,
+			CancelURL:       req.CancelURL,
+			Metadata:        req.Metadata,
+		})
+		if errCode != "" {
+			writeError(w, status, errCode, errMsg)
+			return
+		}
+		resp := map[string]any{
+			"id":               solRec.PublicID,
+			"external_id":      solRec.ExternalID,
+			"chain":            solRec.Chain,
+			"network":          solRec.Network,
+			"asset":            solRec.Asset,
+			"token_mint":       solRec.TokenMint,
+			"decimals":         solRec.Decimals,
+			"amount":           solRec.ExpectedAmountDisplay,
+			"expected_units":   solRec.ExpectedAmountUnits,
+			"received_units":   solRec.ReceivedAmountUnits,
+			"receiving_address": solRec.ReceivingAddress,
+			"status":           solRec.Status,
+			"expires_at":       solRec.ExpiresAt.UTC().Format(time.RFC3339),
+			"created_at":       solRec.CreatedAt.UTC().Format(time.RFC3339),
+		}
+		if idemKey != "" {
+			if bodyBytes, mErr := json.Marshal(resp); mErr == nil {
+				_ = s.repo.StoreIdempotencyKey(r.Context(), apiKey.MerchantID, idemKey, r.Method, r.URL.Path, reqHash, http.StatusCreated, bodyBytes)
+			}
+		}
+		writeJSON(w, http.StatusCreated, resp)
+		return
+	}
+
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	if mode != "" && mode != "invoice" && mode != "whitelabel" {
 		writeError(w, http.StatusBadRequest, "invalid_mode", "mode must be 'invoice' or 'whitelabel'")
@@ -70,11 +133,6 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 		mode = "whitelabel"
 	} else {
 		mode = "invoice"
-	}
-	amtStr := strings.Trim(strings.TrimSpace(string(req.Amount)), `"`)
-	if amtStr == "" || amtStr == "null" {
-		writeError(w, http.StatusBadRequest, "missing_amount", "amount is required")
-		return
 	}
 
 	rec, err := s.invoiceSvc.Create(r.Context(), invoice.CreateRequest{

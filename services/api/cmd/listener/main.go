@@ -153,6 +153,43 @@ func main() {
 		webhookWorker.Run(ctx)
 	}()
 
+	// Independent Solana provider health loop + WS monitor + reconciler
+	// (isolated so a Solana outage never affects Bitcoin and vice versa).
+	var solReconciler *blockchain.SolanaReconciler
+	solMgr, solErr := provider.BuildSolanaManagerFromConfig(cfg, logger, func(sc *provider.SolanaManagerConfig) {
+		sc.OnHealthUpdate = func(cbCtx context.Context, snap provider.SolanaManagerSnapshot) {
+			for _, p := range snap.Providers {
+				_ = repo.PersistChainProviderHealth(cbCtx, "solana", snap.Network, p.Name, p.Kind, p.EndpointLabel, p.Priority, p.WSConnected, string(p.Status), p.Score, int64(p.ConfirmedSlot), int(p.LatencyMS))
+			}
+		}
+		sc.OnFailover = func(cbCtx context.Context, evt provider.FailoverEvent) {
+			if solReconciler != nil {
+				solReconciler.Trigger("failover")
+			}
+		}
+	})
+	if solErr != nil {
+		logger.Error("solana_listener_init_failed", slog.String("error", solErr.Error()))
+	} else if solMgr.Mode() != "disabled" {
+		solWS := provider.NewSolanaWSMonitor(solMgr, cfg.ChainEventQueueSize, cfg.ProviderWSMaxAddresses, logger)
+		solReconciler = blockchain.NewSolanaReconciler(blockchain.SolanaReconcilerConfig{
+			Network:      cfg.SolNetwork,
+			WorkerCount:  cfg.ChainEventWorkers,
+			PollInterval: time.Duration(cfg.ChainReconcileSec) * time.Second,
+			Logger:       logger,
+		}, solMgr, solWS, repo)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			solMgr.RunHealthLoop(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			solReconciler.Run(ctx)
+		}()
+		logger.Info("solana_listener_started", slog.String("sol_network", cfg.SolNetwork), slog.Int("providers", len(solMgr.Providers())))
+	}
+
 	<-ctx.Done()
 	logger.Info("listener_shutting_down")
 	wg.Wait()

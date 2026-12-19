@@ -36,6 +36,25 @@ type Config struct {
 	BlockstreamAPIURL    string
 	BlockstreamPriority  int
 
+	// Multi-provider Solana infrastructure settings (NO local validator)
+	SolProviderMode      string // "multi" | "disabled"
+	SolNetwork           string // "mainnet-beta" | "devnet"
+	SolPrimaryProvider   string
+	SolHeliusRPCURL      string
+	SolHeliusWSURL       string
+	SolHeliusAPIKey      string
+	SolQuickNodeRPCURL   string
+	SolQuickNodeWSURL    string
+	SolTritonRPCURL      string
+	SolTritonWSURL       string
+	SolMaxSlotLag        uint64
+	SolWebhookSecret     string
+	ChainEventWorkers    int
+	ChainEventQueueSize  int
+	ChainReconcileEnable bool
+	ChainReconcileSec    int
+	MetricsEnabled       bool
+
 	ProviderMaxLagBlocks      int64
 	ProviderHealthIntervalSec int
 	ProviderSwitchCooldownSec int
@@ -198,6 +217,24 @@ func Load() (Config, error) {
 		BlockstreamAPIURL:    strings.TrimRight(getEnv("BLOCKSTREAM_API_URL", ""), "/"),
 		BlockstreamPriority:  getEnvInt("BLOCKSTREAM_PRIORITY", 50, 1),
 
+		SolProviderMode:      strings.ToLower(strings.TrimSpace(getEnv("SOL_PROVIDER_MODE", "multi"))),
+		SolNetwork:           normalizeSolNetworkConfig(getEnv("SOL_NETWORK", defaultSolNetwork(network))),
+		SolPrimaryProvider:   strings.ToLower(strings.TrimSpace(getEnv("SOL_PRIMARY_PROVIDER", "helius"))),
+		SolHeliusRPCURL:      strings.TrimRight(getEnv("SOL_HELIUS_RPC_URL", ""), "/"),
+		SolHeliusWSURL:       strings.TrimSpace(getEnv("SOL_HELIUS_WS_URL", "")),
+		SolHeliusAPIKey:      strings.TrimSpace(getEnv("SOL_HELIUS_API_KEY", "")),
+		SolQuickNodeRPCURL:   strings.TrimRight(getEnv("SOL_QUICKNODE_RPC_URL", ""), "/"),
+		SolQuickNodeWSURL:    strings.TrimSpace(getEnv("SOL_QUICKNODE_WS_URL", "")),
+		SolTritonRPCURL:      strings.TrimRight(getEnv("SOL_TRITON_RPC_URL", ""), "/"),
+		SolTritonWSURL:       strings.TrimSpace(getEnv("SOL_TRITON_WS_URL", "")),
+		SolMaxSlotLag:        uint64(getEnvInt("SOL_MAX_SLOT_LAG", 150, 1)),
+		SolWebhookSecret:     strings.TrimSpace(getEnv("SOL_WEBHOOK_SECRET", "")),
+		ChainEventWorkers:    getEnvInt("CHAIN_EVENT_WORKERS", 4, 1),
+		ChainEventQueueSize:  getEnvInt("CHAIN_EVENT_QUEUE_SIZE", 512, 16),
+		ChainReconcileEnable: !strings.EqualFold(getEnv("CHAIN_RECONCILIATION_ENABLED", "true"), "false"),
+		ChainReconcileSec:    getEnvInt("CHAIN_RECONCILIATION_INTERVAL_SECONDS", 20, 5),
+		MetricsEnabled:       !strings.EqualFold(getEnv("METRICS_ENABLED", "true"), "false"),
+
 		ProviderMaxLagBlocks:      int64(getEnvInt("PROVIDER_MAX_LAG_BLOCKS", 2, 0)),
 		ProviderHealthIntervalSec: getEnvInt("PROVIDER_HEALTH_INTERVAL_SECONDS", 15, 5),
 		ProviderSwitchCooldownSec: getEnvInt("PROVIDER_SWITCH_COOLDOWN_SECONDS", 30, 5),
@@ -294,6 +331,22 @@ func (c Config) IsAdminEmail(email string) bool {
 		}
 	}
 	return false
+}
+
+func defaultSolNetwork(btcNetwork string) string {
+	if btcNetwork == "mainnet" {
+		return "mainnet-beta"
+	}
+	return "devnet"
+}
+
+func normalizeSolNetworkConfig(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "mainnet", "mainnet-beta", "main":
+		return "mainnet-beta"
+	default:
+		return "devnet"
+	}
 }
 
 func parseCIDRList(raw string) ([]*net.IPNet, error) {

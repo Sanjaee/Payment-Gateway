@@ -66,8 +66,41 @@ interface ReconciliationJobItem {
   finished_at?: string;
 }
 
+interface SolanaProviderHealthItem {
+  name: string;
+  kind: string;
+  endpoint_label: string;
+  status: 'healthy' | 'degraded' | 'inconsistent' | 'rate_limited' | 'unhealthy';
+  score: number;
+  priority: number;
+  is_active: boolean;
+  confirmed_slot: number;
+  finalized_slot: number;
+  lag_slots: number;
+  latency_ms: number;
+  ws_connected: boolean;
+  slot_consistent: boolean;
+  circuit_state: 'closed' | 'open' | 'half_open';
+  success_rate: number;
+}
+
+interface SolanaStatusBlock {
+  chain: 'solana';
+  network: string;
+  mode: string;
+  active_provider: string;
+  verified_slot: number;
+  finalized_slot: number;
+  healthy_count: number;
+  total_count: number;
+  failover_count: number;
+  ws_connected: boolean;
+  providers: SolanaProviderHealthItem[];
+}
+
 interface DetailedNetworkStatusResp {
   network: 'regtest' | 'signet' | 'mainnet';
+  solana?: SolanaStatusBlock;
   provider_mode?: 'bitcoind' | 'multi';
   active_provider?: string;
   verified_height?: number;
@@ -219,12 +252,12 @@ export default function NodeStatusPage() {
           <div>
             <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2">
               <Server className="h-5 w-5 text-[#F7931A]" />
-              {isMulti ? 'Bitcoin Infrastructure' : 'Bitcoin Node Status'}
+              Blockchain Infrastructure
             </h1>
             <p className="text-xs text-[var(--fg-muted)]">
               {isMulti
-                ? 'Multi-provider health scoring, automatic failover, shared WebSocket stream, and reconciliation status.'
-                : 'Live Bitcoin Core sync progress, pruned storage, ZMQ indexer state, and peer health.'}
+                ? 'Independent Bitcoin & Solana multi-provider health scoring, automatic failover, WebSocket monitoring, and reconciliation.'
+                : 'Live Bitcoin Core sync progress, Solana provider status, indexer state, and peer health.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -493,6 +526,82 @@ export default function NodeStatusPage() {
                 </CardContent>
               </Card>
             </div>
+
+            {data.solana && (
+              <Card className="p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold flex items-center gap-2">
+                      <span className="h-2 w-2 rounded-full bg-violet-400" />
+                      Solana Infrastructure ({data.solana.network})
+                    </h2>
+                    <p className="text-xs text-[var(--fg-muted)]">
+                      Isolated multi-provider RPC/WS monitoring for SOL & USDC SPL payments.
+                    </p>
+                  </div>
+                  <Badge
+                    tone={
+                      data.solana.mode === 'disabled'
+                        ? 'neutral'
+                        : data.solana.healthy_count > 0
+                          ? 'success'
+                          : 'danger'
+                    }
+                  >
+                    {data.solana.mode === 'disabled'
+                      ? 'Not Configured'
+                      : data.solana.healthy_count > 0
+                        ? `${data.solana.healthy_count}/${data.solana.total_count} Healthy`
+                        : 'Degraded'}
+                  </Badge>
+                </div>
+
+                {data.solana.mode === 'disabled' ? (
+                  <div className="text-xs text-[var(--fg-muted)] rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] p-3">
+                    Configure <span className="font-medium text-[var(--fg)]">SOL_HELIUS_RPC_URL</span> or{' '}
+                    <span className="font-medium text-[var(--fg)]">SOL_QUICKNODE_RPC_URL</span> on the backend to activate Solana Mainnet/Devnet monitoring.
+                  </div>
+                ) : (
+                  <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+                    {(data.solana.providers ?? []).map((sp) => (
+                      <div
+                        key={sp.name}
+                        className={`rounded-xl border border-[var(--border)] p-4 ${sp.is_active ? 'ring-1 ring-violet-500/40' : ''}`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-semibold capitalize">{sp.name}</span>
+                              {sp.is_active && <Badge tone="success">Active</Badge>}
+                            </div>
+                            <div className="text-[11px] text-[var(--fg-muted)] truncate">{sp.endpoint_label}</div>
+                          </div>
+                          <Badge tone={statusTone(sp.status)}>{sp.status.replace('_', ' ')}</Badge>
+                        </div>
+                        <div className="mt-3 grid grid-cols-2 gap-2 text-xs tabular-nums">
+                          <div>
+                            <span className="text-[var(--fg-muted)]">Score</span>
+                            <div className="font-semibold">{sp.score}/100</div>
+                          </div>
+                          <div>
+                            <span className="text-[var(--fg-muted)]">Slot</span>
+                            <div className="font-medium">#{sp.confirmed_slot.toLocaleString('en-US')}</div>
+                          </div>
+                          <div>
+                            <span className="text-[var(--fg-muted)]">Lag</span>
+                            <div className="font-medium">{sp.lag_slots} slots</div>
+                          </div>
+                          <div>
+                            <span className="text-[var(--fg-muted)]">Latency</span>
+                            <div className="font-medium">{sp.latency_ms} ms</div>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Card>
+            )}
           </>
         ) : (
           <>

@@ -103,6 +103,22 @@ func main() {
 		slog.Int("provider_count", len(providerMgr.Providers())),
 	)
 
+	solMgr, err := provider.BuildSolanaManagerFromConfig(cfg, logger, func(sc *provider.SolanaManagerConfig) {
+		sc.OnHealthUpdate = func(cbCtx context.Context, snap provider.SolanaManagerSnapshot) {
+			for _, p := range snap.Providers {
+				_ = repo.PersistChainProviderHealth(cbCtx, "solana", snap.Network, p.Name, p.Kind, p.EndpointLabel, p.Priority, p.WSConnected, string(p.Status), p.Score, int64(p.ConfirmedSlot), int(p.LatencyMS))
+			}
+		}
+		sc.OnFailover = func(cbCtx context.Context, evt provider.FailoverEvent) {
+			logger.Warn("solana_failover_event", slog.String("from", evt.FromProvider), slog.String("to", evt.ToProvider), slog.String("reason", evt.Reason))
+		}
+	})
+	if err != nil {
+		logger.Error("solana_provider_manager_init_failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	go solMgr.RunHealthLoop(ctx)
+
 	ratesSvc := rates.NewService(cfg.ExchangeRateMode, redisClient)
 	invoiceSvc := invoice.NewService(repo, ratesSvc, cfg.Network, cfg.PublicBaseURL)
 	withdrawSvc := withdrawal.NewServiceWithProvider(repo, providerMgr, cfg.Network, withdrawal.PlatformFeeConfig{
@@ -125,7 +141,7 @@ func main() {
 		}()
 	}
 
-	srv := NewServer(cfg, repo, redisClient, localRPC, providerMgr, ratesSvc, invoiceSvc, withdrawSvc, hub, logger)
+	srv := NewServer(cfg, repo, redisClient, localRPC, providerMgr, solMgr, ratesSvc, invoiceSvc, withdrawSvc, hub, logger)
 	handler := observability.HTTPMiddleware(logger)(srv.Router())
 
 	httpServer := &http.Server{

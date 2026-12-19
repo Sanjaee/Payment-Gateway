@@ -36,6 +36,7 @@ type Server struct {
 	redis             *redisclient.Client
 	rpc               *bitcoin.RPCClient
 	providerMgr       *provider.Manager
+	solMgr            *provider.SolanaManager
 	ratesSvc          *rates.Service
 	invoiceSvc        *invoice.Service
 	withdrawSvc       *withdrawal.Service
@@ -52,6 +53,7 @@ func NewServer(
 	redis *redisclient.Client,
 	rpc *bitcoin.RPCClient,
 	providerMgr *provider.Manager,
+	solMgr *provider.SolanaManager,
 	ratesSvc *rates.Service,
 	invoiceSvc *invoice.Service,
 	withdrawSvc *withdrawal.Service,
@@ -64,6 +66,7 @@ func NewServer(
 		redis:       redis,
 		rpc:         rpc,
 		providerMgr: providerMgr,
+		solMgr:      solMgr,
 		ratesSvc:    ratesSvc,
 		invoiceSvc:  invoiceSvc,
 		withdrawSvc: withdrawSvc,
@@ -81,8 +84,10 @@ func (s *Server) Router() http.Handler {
 	// Health & Public Node/Rates/Observability Endpoints
 	r.Get("/health", s.handleHealth)
 	r.Get("/health/bitcoin", s.handleHealthBitcoin)
+	r.Get("/health/solana", s.handleHealthSolana)
 	r.Get("/health/providers", s.handleHealthProviders)
 	r.Get("/metrics", s.handleMetrics)
+	r.Post("/api/v1/webhooks/solana", s.handleSolanaProviderWebhook)
 	r.Get("/api/v1/health", s.handleHealth)
 	r.Get("/api/v1/network/status", s.handleNetworkStatus)
 	r.Get("/api/v1/rates", s.handleGetRates)
@@ -133,6 +138,12 @@ func (s *Server) Router() http.Handler {
 		ar.Post("/api/v1/wallets/addresses/next", s.handleNextReceiveAddress)
 		ar.Get("/api/v1/wallets/addresses", s.handleListWalletAddresses)
 		ar.Get("/api/v1/wallets/utxos", s.handleListUTXOs)
+
+		// Non-Custodial Solana Watch-Only Wallets & Multi-Chain Balances/Invoices
+		ar.Post("/api/v1/solana/wallets/register", s.handleRegisterSolanaWallet)
+		ar.Get("/api/v1/solana/wallets", s.handleListSolanaWallets)
+		ar.Get("/api/v1/multi-chain/balances", s.handleListMultiChainBalances)
+		ar.Get("/api/v1/multi-chain/invoices", s.handleListMultiChainInvoices)
 
 		// Dashboard Overview & Transactions
 		ar.Get("/api/v1/dashboard/overview", s.handleDashboardOverview)

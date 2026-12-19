@@ -1,0 +1,11 @@
+DROP TABLE IF EXISTS payment_webhook_deliveries;
+DROP TABLE IF EXISTS reconciliation_jobs;
+DROP TABLE IF EXISTS transaction_events;
+DROP TABLE IF EXISTS transaction_confirmations;
+DROP TABLE IF EXISTS bitcoin_transactions;
+DROP TABLE IF EXISTS monitored_addresses;
+DROP TABLE IF EXISTS blockchain_checkpoints;
+DROP TABLE IF EXISTS provider_failover_events;
+DROP TABLE IF EXISTS provider_metrics;
+DROP TABLE IF EXISTS provider_health;
+DROP TABLE IF EXISTS bitcoin_providers;

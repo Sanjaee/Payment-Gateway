@@ -70,6 +70,7 @@ services:
     environment:
       APP_ENV_NETWORK: ${APP_ENV_NETWORK:-regtest}
       MAINNET_ENABLED: 'false'
+      BTC_PROVIDER_MODE: ${BTC_PROVIDER_MODE:-bitcoind}
       DATABASE_URL: ${DATABASE_URL:-postgres://btcgateway:regtest-pg-pass@postgres:5432/btcgateway_regtest?sslmode=disable}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       BITCOIN_RPC_URL: ${BITCOIN_RPC_URL:-http://bitcoind:18443}
@@ -112,6 +113,7 @@ services:
     environment:
       APP_ENV_NETWORK: ${APP_ENV_NETWORK:-regtest}
       MAINNET_ENABLED: 'false'
+      BTC_PROVIDER_MODE: ${BTC_PROVIDER_MODE:-bitcoind}
       DATABASE_URL: ${DATABASE_URL:-postgres://btcgateway:regtest-pg-pass@postgres:5432/btcgateway_regtest?sslmode=disable}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       BITCOIN_RPC_URL: ${BITCOIN_RPC_URL:-http://bitcoind:18443}

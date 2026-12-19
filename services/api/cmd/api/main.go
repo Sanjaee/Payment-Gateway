@@ -11,10 +11,10 @@ import (
 	"syscall"
 	"time"
 
-	"btc-gateway/api/internal/bitcoin"
 	"btc-gateway/api/internal/config"
 	"btc-gateway/api/internal/invoice"
 	"btc-gateway/api/internal/observability"
+	"btc-gateway/api/internal/provider"
 	"btc-gateway/api/internal/rates"
 	"btc-gateway/api/internal/redisclient"
 	"btc-gateway/api/internal/repository"
@@ -61,10 +61,51 @@ func main() {
 	}
 	defer redisClient.Close()
 
-	rpc := bitcoin.NewRPCClient(cfg.BitcoinRPCURL, cfg.BitcoinRPCUser, cfg.BitcoinRPCPass)
+	providerMgr, localRPC, err := provider.BuildManagerFromConfig(cfg, logger, func(mc *provider.ManagerConfig) {
+		mc.OnHealthUpdate = func(cbCtx context.Context, snap provider.ManagerSnapshot) {
+			for _, p := range snap.Providers {
+				_ = repo.PersistProviderHealth(cbCtx, repository.ProviderHealthInput{
+					Network:        snap.Network,
+					Name:           p.Name,
+					Kind:           p.Kind,
+					EndpointLabel:  p.EndpointLabel,
+					Priority:       p.Priority,
+					SupportsWS:     p.Capabilities.SupportsWebSocket,
+					SupportsScan:   p.Capabilities.SupportsBlockScan,
+					Status:         string(p.Status),
+					Score:          p.Score,
+					BlockHeight:    p.BlockHeight,
+					TipHash:        p.TipHash,
+					LagBlocks:      p.LagBlocks,
+					LatencyMS:      int(p.LatencyMS),
+					WSConnected:    p.WSConnected,
+					HashConsistent: p.HashConsistent,
+					CircuitState:   string(p.CircuitState),
+					RequestsTotal:  p.RequestsTotal,
+					RequestsFailed: p.RequestsFailed,
+					RateLimitHits:  p.RateLimitHits,
+					ErrorMessage:   p.LastError,
+				})
+			}
+		}
+		mc.OnFailover = func(cbCtx context.Context, evt provider.FailoverEvent) {
+			_ = repo.RecordProviderFailover(cbCtx, evt.Network, evt.FromProvider, evt.ToProvider, evt.Reason, evt.FromScore, evt.ToScore, evt.VerifiedHeight)
+		}
+	})
+	if err != nil {
+		logger.Error("provider_manager_init_failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	go providerMgr.RunHealthLoop(ctx)
+
+	logger.Info("api_provider_mode_ready",
+		slog.String("provider_mode", cfg.ProviderMode),
+		slog.Int("provider_count", len(providerMgr.Providers())),
+	)
+
 	ratesSvc := rates.NewService(cfg.ExchangeRateMode, redisClient)
 	invoiceSvc := invoice.NewService(repo, ratesSvc, cfg.Network, cfg.PublicBaseURL)
-	withdrawSvc := withdrawal.NewService(repo, rpc, cfg.Network, withdrawal.PlatformFeeConfig{
+	withdrawSvc := withdrawal.NewServiceWithProvider(repo, providerMgr, cfg.Network, withdrawal.PlatformFeeConfig{
 		FeeBPS:                  cfg.PlatformFeeBPS,
 		TreasuryXpub:            cfg.PlatformTreasuryXpub,
 		MinSats:                 cfg.PlatformFeeMinSats,
@@ -74,17 +115,17 @@ func main() {
 
 	go listenPostgresEvents(ctx, cfg.DatabaseURL, hub, logger)
 
-	if cfg.Network == "regtest" {
+	if cfg.Network == "regtest" && localRPC != nil {
 		go func() {
 			bgCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cancel()
-			if _, err := rpc.EnsureRegtestMinerWallet(bgCtx, cfg.RegtestMinerWallet); err != nil {
+			if _, err := localRPC.EnsureRegtestMinerWallet(bgCtx, cfg.RegtestMinerWallet); err != nil {
 				logger.Warn("regtest_miner_init_pending", slog.String("error", err.Error()))
 			}
 		}()
 	}
 
-	srv := NewServer(cfg, repo, redisClient, rpc, ratesSvc, invoiceSvc, withdrawSvc, hub, logger)
+	srv := NewServer(cfg, repo, redisClient, localRPC, providerMgr, ratesSvc, invoiceSvc, withdrawSvc, hub, logger)
 	handler := observability.HTTPMiddleware(logger)(srv.Router())
 
 	httpServer := &http.Server{

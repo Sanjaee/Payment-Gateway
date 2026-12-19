@@ -18,6 +18,7 @@ import (
 	"btc-gateway/api/internal/bitcoin"
 	"btc-gateway/api/internal/config"
 	"btc-gateway/api/internal/invoice"
+	"btc-gateway/api/internal/provider"
 	"btc-gateway/api/internal/rates"
 	"btc-gateway/api/internal/redisclient"
 	"btc-gateway/api/internal/repository"
@@ -30,13 +31,14 @@ import (
 )
 
 type Server struct {
-	cfg         config.Config
-	repo        *repository.Repository
-	redis       *redisclient.Client
-	rpc         *bitcoin.RPCClient
-	ratesSvc    *rates.Service
-	invoiceSvc  *invoice.Service
-	withdrawSvc *withdrawal.Service
+	cfg               config.Config
+	repo              *repository.Repository
+	redis             *redisclient.Client
+	rpc               *bitcoin.RPCClient
+	providerMgr       *provider.Manager
+	ratesSvc          *rates.Service
+	invoiceSvc        *invoice.Service
+	withdrawSvc       *withdrawal.Service
 	hub               *websocket.Hub
 	logger            *slog.Logger
 	netStatusMu       sync.Mutex
@@ -49,6 +51,7 @@ func NewServer(
 	repo *repository.Repository,
 	redis *redisclient.Client,
 	rpc *bitcoin.RPCClient,
+	providerMgr *provider.Manager,
 	ratesSvc *rates.Service,
 	invoiceSvc *invoice.Service,
 	withdrawSvc *withdrawal.Service,
@@ -60,6 +63,7 @@ func NewServer(
 		repo:        repo,
 		redis:       redis,
 		rpc:         rpc,
+		providerMgr: providerMgr,
 		ratesSvc:    ratesSvc,
 		invoiceSvc:  invoiceSvc,
 		withdrawSvc: withdrawSvc,
@@ -74,7 +78,11 @@ func (s *Server) Router() http.Handler {
 	r.Use(security.SecurityHeadersMiddleware)
 	r.Use(security.CORSMiddleware(s.cfg.AllowedOrigin))
 
-	// Health & Public Node/Rates Endpoints
+	// Health & Public Node/Rates/Observability Endpoints
+	r.Get("/health", s.handleHealth)
+	r.Get("/health/bitcoin", s.handleHealthBitcoin)
+	r.Get("/health/providers", s.handleHealthProviders)
+	r.Get("/metrics", s.handleMetrics)
 	r.Get("/api/v1/health", s.handleHealth)
 	r.Get("/api/v1/network/status", s.handleNetworkStatus)
 	r.Get("/api/v1/rates", s.handleGetRates)

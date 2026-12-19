@@ -1,19 +1,4 @@
 services:
-  bitcoind:
-    image: bitcoin/bitcoin:28.1
-    container_name: btc-gateway-mainnet-bitcoind
-    restart: unless-stopped
-    stop_grace_period: 120s
-    command: ['-conf=/etc/bitcoin/bitcoin.conf']
-    volumes:
-      - mainnet_bitcoin_data:/home/bitcoin/.bitcoin
-      - ./bitcoin.conf:/etc/bitcoin/bitcoin.conf:ro
-    healthcheck:
-      test: ['CMD', 'bitcoin-cli', '-conf=/etc/bitcoin/bitcoin.conf', 'getblockchaininfo']
-      interval: 15s
-      timeout: 5s
-      retries: 20
-
   postgres:
     image: postgres:17-alpine
     container_name: btc-gateway-mainnet-postgres
@@ -60,13 +45,26 @@ services:
     environment:
       APP_ENV_NETWORK: mainnet
       MAINNET_ENABLED: ${MAINNET_ENABLED:-false}
+      BTC_PROVIDER_MODE: ${BTC_PROVIDER_MODE:-multi}
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
       REDIS_URL: ${REDIS_URL:?REDIS_URL must be set}
-      BITCOIN_RPC_URL: ${BITCOIN_RPC_URL:-http://bitcoind:8332}
-      BITCOIN_RPC_USER: ${BITCOIN_RPC_USER:-btcwallet_mainnet}
-      BITCOIN_RPC_PASS: ${BITCOIN_RPC_PASS:?BITCOIN_RPC_PASS must be set}
-      ZMQ_RAWTX_ADDR: ${ZMQ_RAWTX_ADDR:-tcp://bitcoind:28332}
-      ZMQ_HASHBLOCK_ADDR: ${ZMQ_HASHBLOCK_ADDR:-tcp://bitcoind:28333}
+      QUICKNODE_BTC_RPC_URL: ${QUICKNODE_BTC_RPC_URL:-}
+      QUICKNODE_BTC_PRIORITY: ${QUICKNODE_BTC_PRIORITY:-100}
+      NOWNODES_API_KEY: ${NOWNODES_API_KEY:-}
+      NOWNODES_BTC_RPC_URL: ${NOWNODES_BTC_RPC_URL:-}
+      NOWNODES_BLOCKBOOK_URL: ${NOWNODES_BLOCKBOOK_URL:-}
+      NOWNODES_BTC_PRIORITY: ${NOWNODES_BTC_PRIORITY:-80}
+      MEMPOOL_API_URL: ${MEMPOOL_API_URL:-https://mempool.space/api}
+      MEMPOOL_WS_URL: ${MEMPOOL_WS_URL:-wss://mempool.space/api/v1/ws}
+      MEMPOOL_PRIORITY: ${MEMPOOL_PRIORITY:-60}
+      PROVIDER_MAX_LAG_BLOCKS: ${PROVIDER_MAX_LAG_BLOCKS:-2}
+      PROVIDER_HEALTH_INTERVAL_SECONDS: ${PROVIDER_HEALTH_INTERVAL_SECONDS:-15}
+      PROVIDER_SWITCH_COOLDOWN_SECONDS: ${PROVIDER_SWITCH_COOLDOWN_SECONDS:-30}
+      PROVIDER_HYSTERESIS_MARGIN: ${PROVIDER_HYSTERESIS_MARGIN:-10}
+      PROVIDER_MAX_RETRIES: ${PROVIDER_MAX_RETRIES:-2}
+      PROVIDER_WORKER_COUNT: ${PROVIDER_WORKER_COUNT:-4}
+      PROVIDER_QUEUE_SIZE: ${PROVIDER_QUEUE_SIZE:-512}
+      PROVIDER_WS_MAX_ADDRESSES: ${PROVIDER_WS_MAX_ADDRESSES:-5000}
       API_LISTEN_ADDR: :8081
       ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:?ALLOWED_ORIGIN must be set}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL must be set}
@@ -84,12 +82,15 @@ services:
       PLATFORM_FEE_MIN_SATS: ${PLATFORM_FEE_MIN_SATS:-546}
       MAX_SINGLE_WITHDRAWAL_SATS: ${MAX_SINGLE_WITHDRAWAL_SATS:-0}
       ADMIN_EMAILS: ${ADMIN_EMAILS:-}
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:8081/health >/dev/null || exit 1']
+      interval: 15s
+      timeout: 5s
+      retries: 10
     depends_on:
       postgres:
         condition: service_healthy
       redis:
-        condition: service_healthy
-      bitcoind:
         condition: service_healthy
 
   listener:
@@ -109,13 +110,26 @@ services:
     environment:
       APP_ENV_NETWORK: mainnet
       MAINNET_ENABLED: ${MAINNET_ENABLED:-false}
+      BTC_PROVIDER_MODE: ${BTC_PROVIDER_MODE:-multi}
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
       REDIS_URL: ${REDIS_URL:?REDIS_URL must be set}
-      BITCOIN_RPC_URL: ${BITCOIN_RPC_URL:-http://bitcoind:8332}
-      BITCOIN_RPC_USER: ${BITCOIN_RPC_USER:-btcwallet_mainnet}
-      BITCOIN_RPC_PASS: ${BITCOIN_RPC_PASS:?BITCOIN_RPC_PASS must be set}
-      ZMQ_RAWTX_ADDR: ${ZMQ_RAWTX_ADDR:-tcp://bitcoind:28332}
-      ZMQ_HASHBLOCK_ADDR: ${ZMQ_HASHBLOCK_ADDR:-tcp://bitcoind:28333}
+      QUICKNODE_BTC_RPC_URL: ${QUICKNODE_BTC_RPC_URL:-}
+      QUICKNODE_BTC_PRIORITY: ${QUICKNODE_BTC_PRIORITY:-100}
+      NOWNODES_API_KEY: ${NOWNODES_API_KEY:-}
+      NOWNODES_BTC_RPC_URL: ${NOWNODES_BTC_RPC_URL:-}
+      NOWNODES_BLOCKBOOK_URL: ${NOWNODES_BLOCKBOOK_URL:-}
+      NOWNODES_BTC_PRIORITY: ${NOWNODES_BTC_PRIORITY:-80}
+      MEMPOOL_API_URL: ${MEMPOOL_API_URL:-https://mempool.space/api}
+      MEMPOOL_WS_URL: ${MEMPOOL_WS_URL:-wss://mempool.space/api/v1/ws}
+      MEMPOOL_PRIORITY: ${MEMPOOL_PRIORITY:-60}
+      PROVIDER_MAX_LAG_BLOCKS: ${PROVIDER_MAX_LAG_BLOCKS:-2}
+      PROVIDER_HEALTH_INTERVAL_SECONDS: ${PROVIDER_HEALTH_INTERVAL_SECONDS:-15}
+      PROVIDER_SWITCH_COOLDOWN_SECONDS: ${PROVIDER_SWITCH_COOLDOWN_SECONDS:-30}
+      PROVIDER_HYSTERESIS_MARGIN: ${PROVIDER_HYSTERESIS_MARGIN:-10}
+      PROVIDER_MAX_RETRIES: ${PROVIDER_MAX_RETRIES:-2}
+      PROVIDER_WORKER_COUNT: ${PROVIDER_WORKER_COUNT:-4}
+      PROVIDER_QUEUE_SIZE: ${PROVIDER_QUEUE_SIZE:-512}
+      PROVIDER_WS_MAX_ADDRESSES: ${PROVIDER_WS_MAX_ADDRESSES:-5000}
       ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:?ALLOWED_ORIGIN must be set}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL must be set}
       SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET must be set}
@@ -126,8 +140,6 @@ services:
       postgres:
         condition: service_healthy
       redis:
-        condition: service_healthy
-      bitcoind:
         condition: service_healthy
 
   web:
@@ -170,6 +182,5 @@ services:
         condition: service_started
 
 volumes:
-  mainnet_bitcoin_data:
   mainnet_pg_data:
   mainnet_redis_data:

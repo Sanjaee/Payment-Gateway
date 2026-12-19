@@ -4,21 +4,83 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
+  ArrowLeftRight,
   Check,
   Copy,
   Database,
   ExternalLink,
   HardDrive,
   Network,
+  Radio,
   RefreshCw,
-  Server
+  Server,
+  ShieldCheck
 } from 'lucide-react';
 import { DashboardShell } from '@/components/layout/DashboardShell';
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle } from '@/components/ui/primitives';
 import { apiRequest } from '@/lib/api/client';
 
+interface ProviderHealthItem {
+  name: string;
+  kind: string;
+  endpoint_label: string;
+  status: 'healthy' | 'degraded' | 'inconsistent' | 'rate_limited' | 'unhealthy';
+  score: number;
+  priority: number;
+  is_active: boolean;
+  block_height: number;
+  tip_hash: string;
+  lag_blocks: number;
+  latency_ms: number;
+  ws_connected: boolean;
+  hash_consistent: boolean;
+  circuit_state: 'closed' | 'open' | 'half_open';
+  success_rate: number;
+  requests_total: number;
+  requests_failed: number;
+  rate_limit_hits: number;
+  last_checked_at?: string;
+}
+
+interface FailoverEventItem {
+  id: string;
+  from_provider: string;
+  to_provider: string;
+  reason: string;
+  from_score: number;
+  to_score: number;
+  verified_height: number;
+  created_at: string;
+}
+
+interface ReconciliationJobItem {
+  id: string;
+  trigger_reason: string;
+  provider_name: string;
+  status: 'running' | 'completed' | 'failed';
+  addresses_checked: number;
+  txs_discovered: number;
+  confirmations_updated: number;
+  error_message?: string;
+  started_at: string;
+  finished_at?: string;
+}
+
 interface DetailedNetworkStatusResp {
   network: 'regtest' | 'signet' | 'mainnet';
+  provider_mode?: 'bitcoind' | 'multi';
+  active_provider?: string;
+  verified_height?: number;
+  verified_block_hash?: string;
+  healthy_providers?: number;
+  total_providers?: number;
+  failover_count?: number;
+  ws_connected?: boolean;
+  monitored_addresses?: number;
+  pending_txs?: number;
+  providers?: ProviderHealthItem[];
+  recent_failovers?: FailoverEventItem[];
+  recent_reconciliations?: ReconciliationJobItem[];
   bitcoin_rpc_connected: boolean;
   node_chain: string;
   node_blocks: number;
@@ -70,6 +132,12 @@ function formatDuration(seconds: number): string {
   return `~${secs}s`;
 }
 
+function statusTone(status: ProviderHealthItem['status']): 'success' | 'bitcoin' | 'danger' | 'neutral' {
+  if (status === 'healthy') return 'success';
+  if (status === 'degraded' || status === 'rate_limited') return 'bitcoin';
+  return 'danger';
+}
+
 export default function NodeStatusPage() {
   const [copiedHash, setCopiedHash] = useState(false);
   const sampleRef = useRef<{ blocks: number; timeMs: number } | null>(null);
@@ -82,7 +150,7 @@ export default function NodeStatusPage() {
   });
 
   useEffect(() => {
-    if (!data?.bitcoin_rpc_connected) return;
+    if (!data?.bitcoin_rpc_connected || data.provider_mode === 'multi') return;
     const now = Date.now();
     const currentBlocks = Math.max(0, data.node_blocks ?? 0);
     const prev = sampleRef.current;
@@ -97,7 +165,28 @@ export default function NodeStatusPage() {
       setBlocksPerSec((old) => (old > 0 ? old * 0.6 + instantSpeed * 0.4 : instantSpeed));
       sampleRef.current = { blocks: currentBlocks, timeMs: now };
     }
-  }, [data?.bitcoin_rpc_connected, data?.node_blocks]);
+  }, [data?.bitcoin_rpc_connected, data?.node_blocks, data?.provider_mode]);
+
+  const isMulti = data?.provider_mode === 'multi';
+  const isMainnet = data?.network === 'mainnet';
+  const displayHash = data?.verified_block_hash || data?.best_block_hash || '';
+
+  const explorerBase = isMainnet
+    ? 'https://mempool.space'
+    : data?.network === 'signet'
+      ? 'https://mempool.space/signet'
+      : '';
+
+  const handleCopyHash = async () => {
+    if (!displayHash) return;
+    try {
+      await navigator.clipboard.writeText(displayHash);
+      setCopiedHash(true);
+      setTimeout(() => setCopiedHash(false), 1800);
+    } catch {
+      // ignore
+    }
+  };
 
   const blocks = Math.max(0, data?.node_blocks ?? 0);
   const headers = Math.max(0, data?.node_headers ?? 0);
@@ -110,19 +199,10 @@ export default function NodeStatusPage() {
     !data?.initial_block_download &&
     headers > 0 &&
     remainingBlocks === 0;
-  const isMainnet = data?.network === 'mainnet';
-
-  const explorerBase = isMainnet
-    ? 'https://mempool.space'
-    : data?.network === 'signet'
-      ? 'https://mempool.space/signet'
-      : '';
-
   const etaSeconds =
     !isSynced && blocksPerSec > 0.05 && remainingBlocks > 0
       ? remainingBlocks / blocksPerSec
       : 0;
-
   const syncedDateText =
     data?.median_time && data.median_time > 0
       ? new Date(data.median_time * 1000).toLocaleDateString('en-US', {
@@ -132,17 +212,6 @@ export default function NodeStatusPage() {
         })
       : '-';
 
-  const handleCopyHash = async () => {
-    if (!data?.best_block_hash) return;
-    try {
-      await navigator.clipboard.writeText(data.best_block_hash);
-      setCopiedHash(true);
-      setTimeout(() => setCopiedHash(false), 1800);
-    } catch {
-      // ignore
-    }
-  };
-
   return (
     <DashboardShell>
       <div className="space-y-6">
@@ -150,10 +219,12 @@ export default function NodeStatusPage() {
           <div>
             <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2">
               <Server className="h-5 w-5 text-[#F7931A]" />
-              Bitcoin Node Status
+              {isMulti ? 'Bitcoin Infrastructure' : 'Bitcoin Node Status'}
             </h1>
             <p className="text-xs text-[var(--fg-muted)]">
-              Live Bitcoin Core sync progress, pruned storage, ZMQ indexer state, and peer health.
+              {isMulti
+                ? 'Multi-provider health scoring, automatic failover, shared WebSocket stream, and reconciliation status.'
+                : 'Live Bitcoin Core sync progress, pruned storage, ZMQ indexer state, and peer health.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -177,6 +248,252 @@ export default function NodeStatusPage() {
           <Card className="h-48 animate-pulse">
             <div />
           </Card>
+        ) : isMulti ? (
+          <>
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-xs font-medium text-[var(--fg-muted)] flex items-center gap-1.5">
+                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" /> Active Provider
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-1">
+                  <div className="text-xl font-semibold capitalize">
+                    {data.active_provider || 'None'}
+                  </div>
+                  <div className="text-xs text-[var(--fg-muted)] tabular-nums">
+                    {data.healthy_providers ?? 0} / {data.total_providers ?? 0} providers healthy
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-xs font-medium text-[var(--fg-muted)] flex items-center gap-1.5">
+                    <Database className="h-3.5 w-3.5 text-[#F7931A]" /> Verified Chain Tip
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-1">
+                  <div className="text-xl font-semibold tabular-nums">
+                    #{Math.max(0, data.verified_height || data.node_blocks || 0).toLocaleString('en-US')}
+                  </div>
+                  <div className="text-xs text-[var(--fg-muted)] tabular-nums">
+                    Reconciled: {data.indexed_height >= 0 ? `#${data.indexed_height.toLocaleString('en-US')}` : 'Starting'}
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-xs font-medium text-[var(--fg-muted)] flex items-center gap-1.5">
+                    <Radio className="h-3.5 w-3.5 text-sky-400" /> Shared WebSocket
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-1">
+                  <div className="text-xl font-semibold">
+                    {data.ws_connected ? 'Connected' : 'Polling'}
+                  </div>
+                  <div className="text-xs text-[var(--fg-muted)] tabular-nums">
+                    {(data.monitored_addresses ?? 0).toLocaleString('en-US')} addresses watched
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-xs font-medium text-[var(--fg-muted)] flex items-center gap-1.5">
+                    <ArrowLeftRight className="h-3.5 w-3.5 text-amber-400" /> Failovers & Queue
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-1">
+                  <div className="text-xl font-semibold tabular-nums">
+                    {data.failover_count ?? 0} switches
+                  </div>
+                  <div className="text-xs text-[var(--fg-muted)] tabular-nums">
+                    {(data.pending_txs ?? 0).toLocaleString('en-US')} pending txs
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
+
+            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+              {(data.providers ?? []).map((p) => (
+                <Card key={p.name} className={`p-5 ${p.is_active ? 'ring-1 ring-emerald-500/40' : ''}`}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-base font-semibold capitalize">{p.name}</span>
+                        {p.is_active && <Badge tone="success">Active</Badge>}
+                      </div>
+                      <div className="text-[11px] text-[var(--fg-muted)] mt-0.5 truncate">
+                        {p.endpoint_label || p.kind}
+                      </div>
+                    </div>
+                    <Badge tone={statusTone(p.status)}>{p.status.replace('_', ' ')}</Badge>
+                  </div>
+
+                  <div className="mt-4">
+                    <div className="flex items-baseline justify-between text-xs mb-1.5">
+                      <span className="text-[var(--fg-muted)]">Health Score</span>
+                      <span className="text-lg font-semibold tabular-nums">{p.score}/100</span>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--surface-muted)]">
+                      <div
+                        className={`h-full rounded-full transition-all duration-500 ${
+                          p.score >= 80 ? 'bg-emerald-500' : p.score >= 45 ? 'bg-[#F7931A]' : 'bg-red-500'
+                        }`}
+                        style={{ width: `${Math.max(2, Math.min(100, p.score))}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="mt-4 grid grid-cols-2 gap-y-2 gap-x-3 text-xs tabular-nums">
+                    <div>
+                      <span className="text-[var(--fg-muted)]">Height</span>
+                      <div className="font-medium">#{p.block_height.toLocaleString('en-US')}</div>
+                    </div>
+                    <div>
+                      <span className="text-[var(--fg-muted)]">Lag</span>
+                      <div className="font-medium">{p.lag_blocks} blocks</div>
+                    </div>
+                    <div>
+                      <span className="text-[var(--fg-muted)]">Latency</span>
+                      <div className="font-medium">{p.latency_ms} ms</div>
+                    </div>
+                    <div>
+                      <span className="text-[var(--fg-muted)]">Success Rate</span>
+                      <div className="font-medium">{(p.success_rate * 100).toFixed(0)}%</div>
+                    </div>
+                    <div>
+                      <span className="text-[var(--fg-muted)]">Chain Hash</span>
+                      <div className="font-medium">{p.hash_consistent ? 'Consistent' : 'Mismatch'}</div>
+                    </div>
+                    <div>
+                      <span className="text-[var(--fg-muted)]">Circuit</span>
+                      <div className="font-medium capitalize">{p.circuit_state.replace('_', ' ')}</div>
+                    </div>
+                  </div>
+                </Card>
+              ))}
+            </div>
+
+            <Card className="p-5">
+              <div className="grid gap-4 sm:grid-cols-2 text-xs">
+                <div>
+                  <div className="text-[var(--fg-muted)]">Verified Tip Block Hash</div>
+                  <div className="mt-1 flex items-center gap-2">
+                    <span className="truncate tabular-nums text-[11px] text-[var(--fg)]">
+                      {displayHash || '-'}
+                    </span>
+                    {displayHash && (
+                      <button
+                        type="button"
+                        onClick={handleCopyHash}
+                        className="shrink-0 rounded p-1 text-[var(--fg-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--fg)] cursor-pointer"
+                        title="Copy verified block hash"
+                      >
+                        {copiedHash ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <div className="text-[var(--fg-muted)]">Infrastructure Mode</div>
+                    <div className="mt-1 font-medium">Multi-Provider (Zero Local Node)</div>
+                  </div>
+                  <div>
+                    <div className="text-[var(--fg-muted)]">Last Updated</div>
+                    <div className="mt-1 tabular-nums font-medium">
+                      {data.updated_at ? new Date(data.updated_at).toLocaleTimeString() : '-'}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </Card>
+
+            <div className="grid gap-4 lg:grid-cols-2">
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-semibold">Failover History</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  {(data.recent_failovers ?? []).length === 0 ? (
+                    <div className="text-xs text-[var(--fg-muted)] py-4">No provider failovers recorded.</div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs">
+                        <thead className="text-left text-[var(--fg-muted)] border-b border-[var(--border)]">
+                          <tr>
+                            <th className="py-2 pr-3 font-medium">Switch</th>
+                            <th className="py-2 pr-3 font-medium">Reason</th>
+                            <th className="py-2 pr-3 font-medium">Height</th>
+                            <th className="py-2 font-medium">Time</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--border)] tabular-nums">
+                          {(data.recent_failovers ?? []).map((evt) => (
+                            <tr key={evt.id}>
+                              <td className="py-2 pr-3 font-medium">
+                                {evt.from_provider || '-'} → {evt.to_provider}
+                              </td>
+                              <td className="py-2 pr-3 text-[var(--fg-muted)]">{evt.reason}</td>
+                              <td className="py-2 pr-3">#{evt.verified_height.toLocaleString('en-US')}</td>
+                              <td className="py-2 text-[var(--fg-muted)]">
+                                {new Date(evt.created_at).toLocaleTimeString()}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-semibold">Recent Reconciliations</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  {(data.recent_reconciliations ?? []).length === 0 ? (
+                    <div className="text-xs text-[var(--fg-muted)] py-4">No reconciliation jobs recorded yet.</div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs">
+                        <thead className="text-left text-[var(--fg-muted)] border-b border-[var(--border)]">
+                          <tr>
+                            <th className="py-2 pr-3 font-medium">Trigger</th>
+                            <th className="py-2 pr-3 font-medium">Status</th>
+                            <th className="py-2 pr-3 font-medium">Addrs / Txs</th>
+                            <th className="py-2 font-medium">Time</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--border)] tabular-nums">
+                          {(data.recent_reconciliations ?? []).map((job) => (
+                            <tr key={job.id}>
+                              <td className="py-2 pr-3 font-medium capitalize">{job.trigger_reason.replace('_', ' ')}</td>
+                              <td className="py-2 pr-3">
+                                <Badge tone={job.status === 'completed' ? 'success' : job.status === 'running' ? 'bitcoin' : 'danger'}>
+                                  {job.status}
+                                </Badge>
+                              </td>
+                              <td className="py-2 pr-3">
+                                {job.addresses_checked} / {job.txs_discovered}
+                              </td>
+                              <td className="py-2 text-[var(--fg-muted)]">
+                                {new Date(job.started_at).toLocaleTimeString()}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </div>
+          </>
         ) : (
           <>
             <Card className="p-6">
@@ -337,10 +654,10 @@ export default function NodeStatusPage() {
                 <div>
                   <div className="text-[var(--fg-muted)]">Best Block Hash</div>
                   <div className="mt-1 flex items-center gap-2">
-                    <code className="truncate font-mono text-[11px] text-[var(--fg)]">
-                      {data.best_block_hash || '-'}
-                    </code>
-                    {data.best_block_hash && (
+                    <span className="truncate tabular-nums text-[11px] text-[var(--fg)]">
+                      {displayHash || '-'}
+                    </span>
+                    {displayHash && (
                       <button
                         type="button"
                         onClick={handleCopyHash}

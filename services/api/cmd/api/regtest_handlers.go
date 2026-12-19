@@ -11,7 +11,7 @@ import (
 )
 
 func (s *Server) handleRegtestMine(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Network != "regtest" {
+	if s.cfg.Network != "regtest" || s.rpc == nil {
 		writeError(w, http.StatusForbidden, "forbidden", "Regtest mining helper is strictly disabled outside regtest")
 		return
 	}
@@ -56,7 +56,7 @@ func (s *Server) handleRegtestMine(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRegtestFaucet(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Network != "regtest" {
+	if s.cfg.Network != "regtest" || s.rpc == nil {
 		writeError(w, http.StatusForbidden, "forbidden", "Regtest faucet is strictly disabled outside regtest")
 		return
 	}

@@ -9,11 +9,11 @@ import (
 	"syscall"
 	"time"
 
-	"btc-gateway/api/internal/bitcoin"
 	"btc-gateway/api/internal/blockchain"
 	"btc-gateway/api/internal/config"
 	"btc-gateway/api/internal/invoice"
 	"btc-gateway/api/internal/observability"
+	"btc-gateway/api/internal/provider"
 	"btc-gateway/api/internal/repository"
 	"btc-gateway/api/internal/webhook"
 
@@ -50,30 +50,100 @@ func main() {
 		os.Exit(1)
 	}
 
-	rpc := bitcoin.NewRPCClient(cfg.BitcoinRPCURL, cfg.BitcoinRPCUser, cfg.BitcoinRPCPass)
-	scanner := blockchain.NewScanner(
-		cfg.Network,
-		rpc,
-		repo,
-		cfg.ZmqRawTxAddr,
-		cfg.ZmqHashBlockAddr,
-		time.Duration(cfg.ScannerPollSeconds)*time.Second,
-		logger,
-	)
+	var reconciler *blockchain.Reconciler
+	providerMgr, localRPC, err := provider.BuildManagerFromConfig(cfg, logger, func(mc *provider.ManagerConfig) {
+		mc.OnHealthUpdate = func(cbCtx context.Context, snap provider.ManagerSnapshot) {
+			for _, p := range snap.Providers {
+				_ = repo.PersistProviderHealth(cbCtx, repository.ProviderHealthInput{
+					Network:        snap.Network,
+					Name:           p.Name,
+					Kind:           p.Kind,
+					EndpointLabel:  p.EndpointLabel,
+					Priority:       p.Priority,
+					SupportsWS:     p.Capabilities.SupportsWebSocket,
+					SupportsScan:   p.Capabilities.SupportsBlockScan,
+					Status:         string(p.Status),
+					Score:          p.Score,
+					BlockHeight:    p.BlockHeight,
+					TipHash:        p.TipHash,
+					LagBlocks:      p.LagBlocks,
+					LatencyMS:      int(p.LatencyMS),
+					WSConnected:    p.WSConnected,
+					HashConsistent: p.HashConsistent,
+					CircuitState:   string(p.CircuitState),
+					RequestsTotal:  p.RequestsTotal,
+					RequestsFailed: p.RequestsFailed,
+					RateLimitHits:  p.RateLimitHits,
+					ErrorMessage:   p.LastError,
+				})
+			}
+		}
+		mc.OnFailover = func(cbCtx context.Context, evt provider.FailoverEvent) {
+			_ = repo.RecordProviderFailover(cbCtx, evt.Network, evt.FromProvider, evt.ToProvider, evt.Reason, evt.FromScore, evt.ToScore, evt.VerifiedHeight)
+			if reconciler != nil {
+				reconciler.Trigger("failover")
+			}
+		}
+	})
+	if err != nil {
+		logger.Error("provider_manager_init_failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+
 	webhookWorker := webhook.NewWorker(repo, cfg.WebhookEncKey, cfg.Network, logger)
 
-	logger.Info("listener_started",
-		slog.String("zmq_rawtx", cfg.ZmqRawTxAddr),
-		slog.String("zmq_hashblock", cfg.ZmqHashBlockAddr),
-		slog.Int("poll_seconds", cfg.ScannerPollSeconds),
-	)
-
 	var wg sync.WaitGroup
-	wg.Add(3)
-	go func() {
-		defer wg.Done()
-		scanner.Run(ctx)
-	}()
+	wg.Add(4)
+
+	if cfg.ProviderMode == "bitcoind" && localRPC != nil {
+		scanner := blockchain.NewScanner(
+			cfg.Network,
+			localRPC,
+			repo,
+			cfg.ZmqRawTxAddr,
+			cfg.ZmqHashBlockAddr,
+			time.Duration(cfg.ScannerPollSeconds)*time.Second,
+			logger,
+		)
+		logger.Info("listener_started",
+			slog.String("provider_mode", "bitcoind"),
+			slog.String("zmq_rawtx", cfg.ZmqRawTxAddr),
+			slog.String("zmq_hashblock", cfg.ZmqHashBlockAddr),
+			slog.Int("poll_seconds", cfg.ScannerPollSeconds),
+		)
+		go func() {
+			defer wg.Done()
+			providerMgr.RunHealthLoop(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			scanner.Run(ctx)
+		}()
+	} else {
+		wsMonitor := provider.NewWSMonitor(providerMgr, cfg.ProviderQueueSize, cfg.ProviderWSMaxAddresses, logger)
+		reconciler = blockchain.NewReconciler(blockchain.ReconcilerConfig{
+			Network:      cfg.Network,
+			WorkerCount:  cfg.ProviderWorkerCount,
+			QueueSize:    cfg.ProviderQueueSize,
+			PollInterval: time.Duration(cfg.ScannerPollSeconds) * time.Second,
+			Logger:       logger,
+		}, providerMgr, wsMonitor, repo)
+		logger.Info("listener_started",
+			slog.String("provider_mode", "multi"),
+			slog.Int("provider_count", len(providerMgr.Providers())),
+			slog.Int("workers", cfg.ProviderWorkerCount),
+			slog.Int("poll_seconds", cfg.ScannerPollSeconds),
+		)
+		go func() {
+			defer wg.Done()
+			providerMgr.RunHealthLoop(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			reconciler.Run(ctx)
+		}()
+	}
+
 	go func() {
 		defer wg.Done()
 		invoice.RunExpirationWorker(ctx, repo, cfg.Network, logger)

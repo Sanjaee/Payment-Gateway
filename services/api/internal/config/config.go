@@ -13,6 +13,7 @@ import (
 type Config struct {
 	Network            string
 	MainnetEnabled     bool
+	ProviderMode       string // "bitcoind" | "multi"
 	DatabaseURL        string
 	RedisURL           string
 	BitcoinRPCURL      string
@@ -21,20 +22,41 @@ type Config struct {
 	RegtestMinerWallet string
 	ZmqRawTxAddr       string
 	ZmqHashBlockAddr   string
-	APIListenAddr      string
-	AllowedOrigin      string
-	PublicBaseURL      string
-	GoogleClientID     string
-	GoogleClientSecret string
-	GoogleRedirectURL  string
-	OAuthRegtestStub   bool
-	SessionSecret      string
-	WebhookEncKey      string
-	TrustedProxyCIDRs  []*net.IPNet
-	ExchangeRateMode   string
-	OtelEndpoint         string
-	ScannerPollSeconds   int
-	MigrationsDir        string
+
+	// Multi-provider hosted Bitcoin infrastructure settings
+	QuickNodeRPCURL      string
+	QuickNodePriority    int
+	NOWNodesAPIKey       string
+	NOWNodesRPCURL       string
+	NOWNodesBlockbookURL string
+	NOWNodesPriority     int
+	MempoolAPIURL        string
+	MempoolWSURL         string
+	MempoolPriority      int
+
+	ProviderMaxLagBlocks      int64
+	ProviderHealthIntervalSec int
+	ProviderSwitchCooldownSec int
+	ProviderHysteresisMargin  int
+	ProviderMaxRetries        int
+	ProviderWorkerCount       int
+	ProviderQueueSize         int
+	ProviderWSMaxAddresses    int
+
+	APIListenAddr           string
+	AllowedOrigin           string
+	PublicBaseURL           string
+	GoogleClientID          string
+	GoogleClientSecret      string
+	GoogleRedirectURL       string
+	OAuthRegtestStub        bool
+	SessionSecret           string
+	WebhookEncKey           string
+	TrustedProxyCIDRs       []*net.IPNet
+	ExchangeRateMode        string
+	OtelEndpoint            string
+	ScannerPollSeconds      int
+	MigrationsDir           string
 	PlatformFeeBPS          int
 	PlatformTreasuryXpub    string
 	PlatformFeeMinSats      int64
@@ -58,6 +80,25 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("security violation: OAUTH_REGTEST_STUB_ENABLED is forbidden on %s", network)
 	}
 
+	// Determine provider mode cleanly per environment:
+	// - regtest: defaults to local bitcoind (preserves mining/simulation)
+	// - signet: defaults to local bitcoind unless BTC_PROVIDER_MODE=multi
+	// - mainnet: defaults to multi-provider (NO local bitcoind required)
+	rawMode := strings.ToLower(strings.TrimSpace(getEnv("BTC_PROVIDER_MODE", "auto")))
+	providerMode := rawMode
+	switch rawMode {
+	case "auto", "":
+		if network == "mainnet" {
+			providerMode = "multi"
+		} else {
+			providerMode = "bitcoind"
+		}
+	case "bitcoind", "multi":
+		providerMode = rawMode
+	default:
+		return Config{}, fmt.Errorf("invalid BTC_PROVIDER_MODE %q: must be auto, bitcoind, or multi", rawMode)
+	}
+
 	sessionSecret := getEnv("SESSION_SECRET", "regtest-dev-session-secret-change-in-prod-32bytes")
 	webhookEncKey := getEnv("WEBHOOK_ENC_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 
@@ -76,9 +117,9 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("invalid TRUSTED_PROXY_CIDRS: %w", err)
 	}
 
-	pollSeconds, err := strconv.Atoi(getEnv("SCANNER_POLL_INTERVAL_SECONDS", "3"))
-	if err != nil || pollSeconds < 1 {
-		pollSeconds = 3
+	pollSeconds := getEnvInt("SCANNER_POLL_INTERVAL_SECONDS", 10, 1)
+	if network == "regtest" {
+		pollSeconds = getEnvInt("SCANNER_POLL_INTERVAL_SECONDS", 3, 1)
 	}
 
 	rateMode := strings.ToLower(getEnv("EXCHANGE_RATE_MODE", "hybrid"))
@@ -118,36 +159,97 @@ func Load() (Config, error) {
 		}
 	}
 
+	// Never hardcode Mainnet endpoints into Regtest or Signet.
+	defaultRPCURL := "http://127.0.0.1:18443"
+	if network == "mainnet" && providerMode == "multi" {
+		defaultRPCURL = ""
+	}
+	defaultRPCUser := "btcwallet"
+	defaultRPCPass := "regtest-local-dev-pass"
+	if network == "mainnet" && providerMode == "multi" {
+		defaultRPCUser = ""
+		defaultRPCPass = ""
+	}
+
 	cfg := Config{
 		Network:            network,
 		MainnetEnabled:     mainnetEnabled,
+		ProviderMode:       providerMode,
 		DatabaseURL:        getEnv("DATABASE_URL", "postgres://btcgateway:regtest-pg-pass@localhost:5432/btcgateway_regtest?sslmode=disable"),
 		RedisURL:           getEnv("REDIS_URL", "redis://localhost:6379/0"),
-		BitcoinRPCURL:      strings.TrimRight(getEnv("BITCOIN_RPC_URL", "http://127.0.0.1:18443"), "/"),
-		BitcoinRPCUser:     getEnv("BITCOIN_RPC_USER", "btcwallet"),
-		BitcoinRPCPass:     getEnv("BITCOIN_RPC_PASS", "regtest-local-dev-pass"),
+		BitcoinRPCURL:      strings.TrimRight(getEnv("BITCOIN_RPC_URL", defaultRPCURL), "/"),
+		BitcoinRPCUser:     getEnv("BITCOIN_RPC_USER", defaultRPCUser),
+		BitcoinRPCPass:     getEnv("BITCOIN_RPC_PASS", defaultRPCPass),
 		RegtestMinerWallet: getEnv("BITCOIN_REGTEST_WALLET", "regtest_miner"),
 		ZmqRawTxAddr:       getEnv("ZMQ_RAWTX_ADDR", "tcp://127.0.0.1:28332"),
 		ZmqHashBlockAddr:   getEnv("ZMQ_HASHBLOCK_ADDR", "tcp://127.0.0.1:28333"),
-		APIListenAddr:      getEnv("API_LISTEN_ADDR", ":8081"),
-		AllowedOrigin:      getEnv("ALLOWED_ORIGIN", "http://localhost:3000"),
-		PublicBaseURL:      strings.TrimRight(getEnv("PUBLIC_BASE_URL", "http://localhost:3000"), "/"),
-		GoogleClientID:     getEnv("GOOGLE_CLIENT_ID", ""),
-		GoogleClientSecret: getEnv("GOOGLE_CLIENT_SECRET", ""),
-		GoogleRedirectURL:  getEnv("GOOGLE_REDIRECT_URL", "http://localhost:3000/api/v1/auth/google/callback"),
-		OAuthRegtestStub:   oauthStub,
-		SessionSecret:      sessionSecret,
-		WebhookEncKey:      webhookEncKey,
-		TrustedProxyCIDRs:  trustedCIDRs,
-		ExchangeRateMode:   rateMode,
-		OtelEndpoint:         getEnv("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
-		ScannerPollSeconds:   pollSeconds,
-		MigrationsDir:        getEnv("MIGRATIONS_DIR", "migrations"),
+
+		QuickNodeRPCURL:      strings.TrimRight(getEnv("QUICKNODE_BTC_RPC_URL", ""), "/"),
+		QuickNodePriority:    getEnvInt("QUICKNODE_BTC_PRIORITY", 100, 1),
+		NOWNodesAPIKey:       getEnv("NOWNODES_API_KEY", ""),
+		NOWNodesRPCURL:       strings.TrimRight(getEnv("NOWNODES_BTC_RPC_URL", ""), "/"),
+		NOWNodesBlockbookURL: strings.TrimRight(getEnv("NOWNODES_BLOCKBOOK_URL", ""), "/"),
+		NOWNodesPriority:     getEnvInt("NOWNODES_BTC_PRIORITY", 80, 1),
+		MempoolAPIURL:        strings.TrimRight(getEnv("MEMPOOL_API_URL", ""), "/"),
+		MempoolWSURL:         getEnv("MEMPOOL_WS_URL", ""),
+		MempoolPriority:      getEnvInt("MEMPOOL_PRIORITY", 60, 1),
+
+		ProviderMaxLagBlocks:      int64(getEnvInt("PROVIDER_MAX_LAG_BLOCKS", 2, 0)),
+		ProviderHealthIntervalSec: getEnvInt("PROVIDER_HEALTH_INTERVAL_SECONDS", 15, 5),
+		ProviderSwitchCooldownSec: getEnvInt("PROVIDER_SWITCH_COOLDOWN_SECONDS", 30, 5),
+		ProviderHysteresisMargin:  getEnvInt("PROVIDER_HYSTERESIS_MARGIN", 10, 1),
+		ProviderMaxRetries:        getEnvInt("PROVIDER_MAX_RETRIES", 2, 0),
+		ProviderWorkerCount:       getEnvInt("PROVIDER_WORKER_COUNT", 4, 1),
+		ProviderQueueSize:         getEnvInt("PROVIDER_QUEUE_SIZE", 512, 16),
+		ProviderWSMaxAddresses:    getEnvInt("PROVIDER_WS_MAX_ADDRESSES", 5000, 50),
+
+		APIListenAddr:           getEnv("API_LISTEN_ADDR", ":8081"),
+		AllowedOrigin:           getEnv("ALLOWED_ORIGIN", "http://localhost:3000"),
+		PublicBaseURL:           strings.TrimRight(getEnv("PUBLIC_BASE_URL", "http://localhost:3000"), "/"),
+		GoogleClientID:          getEnv("GOOGLE_CLIENT_ID", ""),
+		GoogleClientSecret:      getEnv("GOOGLE_CLIENT_SECRET", ""),
+		GoogleRedirectURL:       getEnv("GOOGLE_REDIRECT_URL", "http://localhost:3000/api/v1/auth/google/callback"),
+		OAuthRegtestStub:        oauthStub,
+		SessionSecret:           sessionSecret,
+		WebhookEncKey:           webhookEncKey,
+		TrustedProxyCIDRs:       trustedCIDRs,
+		ExchangeRateMode:        rateMode,
+		OtelEndpoint:            getEnv("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
+		ScannerPollSeconds:      pollSeconds,
+		MigrationsDir:           getEnv("MIGRATIONS_DIR", "migrations"),
 		PlatformFeeBPS:          platformFeeBPS,
 		PlatformTreasuryXpub:    platformTreasuryXpub,
 		PlatformFeeMinSats:      platformFeeMinSats,
 		MaxSingleWithdrawalSats: maxSingleWithdrawalSats,
 		AdminEmails:             adminEmails,
+	}
+
+	// Default hosted endpoints ONLY when explicitly in multi-provider mode on mainnet/signet.
+	if cfg.ProviderMode == "multi" {
+		if cfg.Network == "mainnet" {
+			if cfg.MempoolAPIURL == "" {
+				cfg.MempoolAPIURL = "https://mempool.space/api"
+			}
+			if cfg.MempoolWSURL == "" {
+				cfg.MempoolWSURL = "wss://mempool.space/api/v1/ws"
+			}
+			if cfg.NOWNodesAPIKey != "" && cfg.NOWNodesRPCURL == "" {
+				cfg.NOWNodesRPCURL = "https://btc.nownodes.io"
+			}
+			if cfg.NOWNodesAPIKey != "" && cfg.NOWNodesBlockbookURL == "" {
+				cfg.NOWNodesBlockbookURL = "https://btcbook.nownodes.io"
+			}
+		} else if cfg.Network == "signet" {
+			if cfg.MempoolAPIURL == "" {
+				cfg.MempoolAPIURL = "https://mempool.space/signet/api"
+			}
+			if cfg.MempoolWSURL == "" {
+				cfg.MempoolWSURL = "wss://mempool.space/signet/api/v1/ws"
+			}
+		}
+		if cfg.QuickNodeRPCURL == "" && cfg.NOWNodesRPCURL == "" && cfg.NOWNodesBlockbookURL == "" && cfg.MempoolAPIURL == "" {
+			return Config{}, fmt.Errorf("BTC_PROVIDER_MODE=multi requires at least one configured external provider")
+		}
 	}
 
 	if network != "regtest" {
@@ -159,8 +261,11 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("security violation: PUBLIC_BASE_URL must use https:// on %s", network)
 		}
 		for _, bad := range []string{"regtest-pg-pass", "regtest-local-dev-pass", "REPLACE_WITH_"} {
-			if strings.Contains(cfg.DatabaseURL, bad) || strings.Contains(cfg.BitcoinRPCPass, bad) || strings.Contains(cfg.RedisURL, bad) {
+			if strings.Contains(cfg.DatabaseURL, bad) || strings.Contains(cfg.RedisURL, bad) {
 				return Config{}, fmt.Errorf("security violation: default or placeholder credentials forbidden on %s", network)
+			}
+			if cfg.ProviderMode == "bitcoind" && strings.Contains(cfg.BitcoinRPCPass, bad) {
+				return Config{}, fmt.Errorf("security violation: default or placeholder Bitcoin RPC credentials forbidden on %s", network)
 			}
 		}
 		if network == "mainnet" && strings.Contains(strings.ToLower(cfg.DatabaseURL), "sslmode=disable") {
@@ -217,4 +322,16 @@ func getEnv(key, fallback string) string {
 		return fallback
 	}
 	return val
+}
+
+func getEnvInt(key string, fallback, minVal int) int {
+	val := strings.TrimSpace(os.Getenv(key))
+	if val == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(val)
+	if err != nil || n < minVal {
+		return fallback
+	}
+	return n
 }

@@ -12,6 +12,7 @@ import (
 
 	"btc-gateway/api/internal/address"
 	"btc-gateway/api/internal/bitcoin"
+	"btc-gateway/api/internal/provider"
 	"btc-gateway/api/internal/repository"
 
 	"github.com/btcsuite/btcd/btcutil/psbt"
@@ -62,19 +63,55 @@ func (c PlatformFeeConfig) Enabled() bool {
 	return c.FeeBPS > 0 && strings.TrimSpace(c.TreasuryXpub) != ""
 }
 
+// ChainClient abstracts fee estimation, mempool preflight, and broadcast so withdrawals
+// work identically over multi-provider infrastructure (Mainnet/hosted Signet) and local bitcoind (Regtest/Signet).
+type ChainClient interface {
+	EstimateSmartFeeSatPerVB(ctx context.Context, confTarget int) (int, error)
+	TestMempoolAccept(ctx context.Context, txHex string) (bool, string, error)
+	BroadcastTransaction(ctx context.Context, txHex string) (string, error)
+}
+
+type rpcChainAdapter struct {
+	rpc *bitcoin.RPCClient
+}
+
+func (a rpcChainAdapter) EstimateSmartFeeSatPerVB(ctx context.Context, confTarget int) (int, error) {
+	return a.rpc.EstimateSmartFeeSatPerVB(ctx, confTarget)
+}
+
+func (a rpcChainAdapter) TestMempoolAccept(ctx context.Context, txHex string) (bool, string, error) {
+	res, err := a.rpc.TestMempoolAccept(ctx, txHex)
+	if err != nil {
+		return false, "", err
+	}
+	return res.Allowed, res.RejectReason, nil
+}
+
+func (a rpcChainAdapter) BroadcastTransaction(ctx context.Context, txHex string) (string, error) {
+	return a.rpc.SendRawTransaction(ctx, txHex)
+}
+
 type Service struct {
 	repo           *repository.Repository
-	rpc            *bitcoin.RPCClient
+	chain          ChainClient
 	network        string
 	pfCfg          PlatformFeeConfig
 	broadcastLocks sync.Map
 }
 
 func NewService(repo *repository.Repository, rpc *bitcoin.RPCClient, network string, pfCfg PlatformFeeConfig) *Service {
+	var client ChainClient
+	if rpc != nil {
+		client = rpcChainAdapter{rpc: rpc}
+	}
+	return NewServiceWithProvider(repo, client, network, pfCfg)
+}
+
+func NewServiceWithProvider(repo *repository.Repository, chain ChainClient, network string, pfCfg PlatformFeeConfig) *Service {
 	if pfCfg.MinSats < DustThresholdSats {
 		pfCfg.MinSats = DustThresholdSats
 	}
-	return &Service{repo: repo, rpc: rpc, network: network, pfCfg: pfCfg}
+	return &Service{repo: repo, chain: chain, network: network, pfCfg: pfCfg}
 }
 
 // MinWithdrawalSats returns the minimum withdrawal amount in satoshis required
@@ -109,9 +146,15 @@ func ComputePlatformFeeSats(amountSats int64, feeBPS int, minSats int64, enabled
 }
 
 func (s *Service) EstimateFees(ctx context.Context) FeeEstimate {
-	slow, errSlow := s.rpc.EstimateSmartFeeSatPerVB(ctx, 12)
-	normal, errNorm := s.rpc.EstimateSmartFeeSatPerVB(ctx, 6)
-	fast, errFast := s.rpc.EstimateSmartFeeSatPerVB(ctx, 2)
+	var (
+		slow, normal, fast       int
+		errSlow, errNorm, errFast error
+	)
+	if s.chain != nil {
+		slow, errSlow = s.chain.EstimateSmartFeeSatPerVB(ctx, 12)
+		normal, errNorm = s.chain.EstimateSmartFeeSatPerVB(ctx, 6)
+		fast, errFast = s.chain.EstimateSmartFeeSatPerVB(ctx, 2)
+	}
 
 	if errSlow != nil || slow < 1 {
 		slow = 1
@@ -627,16 +670,25 @@ func (s *Service) BroadcastSignedWithdrawal(
 		return repository.WithdrawalRecord{}, fmt.Errorf("%w: unexpected extra transaction output", ErrInvalidSignedTx)
 	}
 
-	accept, err := s.rpc.TestMempoolAccept(ctx, cleanedHex)
+	if s.chain == nil {
+		return repository.WithdrawalRecord{}, errors.New("bitcoin chain provider is not configured")
+	}
+	allowed, rejectReason, err := s.chain.TestMempoolAccept(ctx, cleanedHex)
 	if err != nil {
+		if errors.Is(err, provider.ErrMempoolRejected) {
+			return repository.WithdrawalRecord{}, fmt.Errorf("%w: %s", ErrMempoolRejected, err.Error())
+		}
 		return repository.WithdrawalRecord{}, fmt.Errorf("testmempoolaccept failed: %w", err)
 	}
-	if !accept.Allowed {
-		return repository.WithdrawalRecord{}, fmt.Errorf("%w: %s", ErrMempoolRejected, accept.RejectReason)
+	if !allowed {
+		return repository.WithdrawalRecord{}, fmt.Errorf("%w: %s", ErrMempoolRejected, rejectReason)
 	}
 
-	txid, err := s.rpc.SendRawTransaction(ctx, cleanedHex)
+	txid, err := s.chain.BroadcastTransaction(ctx, cleanedHex)
 	if err != nil {
+		if errors.Is(err, provider.ErrMempoolRejected) {
+			return repository.WithdrawalRecord{}, fmt.Errorf("%w: %s", ErrMempoolRejected, err.Error())
+		}
 		return repository.WithdrawalRecord{}, fmt.Errorf("sendrawtransaction failed: %w", err)
 	}
 

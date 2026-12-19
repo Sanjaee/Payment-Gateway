@@ -33,6 +33,8 @@ type Config struct {
 	MempoolAPIURL        string
 	MempoolWSURL         string
 	MempoolPriority      int
+	BlockstreamAPIURL    string
+	BlockstreamPriority  int
 
 	ProviderMaxLagBlocks      int64
 	ProviderHealthIntervalSec int
@@ -193,6 +195,8 @@ func Load() (Config, error) {
 		MempoolAPIURL:        strings.TrimRight(getEnv("MEMPOOL_API_URL", ""), "/"),
 		MempoolWSURL:         getEnv("MEMPOOL_WS_URL", ""),
 		MempoolPriority:      getEnvInt("MEMPOOL_PRIORITY", 60, 1),
+		BlockstreamAPIURL:    strings.TrimRight(getEnv("BLOCKSTREAM_API_URL", ""), "/"),
+		BlockstreamPriority:  getEnvInt("BLOCKSTREAM_PRIORITY", 50, 1),
 
 		ProviderMaxLagBlocks:      int64(getEnvInt("PROVIDER_MAX_LAG_BLOCKS", 2, 0)),
 		ProviderHealthIntervalSec: getEnvInt("PROVIDER_HEALTH_INTERVAL_SECONDS", 15, 5),
@@ -233,6 +237,9 @@ func Load() (Config, error) {
 			if cfg.MempoolWSURL == "" {
 				cfg.MempoolWSURL = "wss://mempool.space/api/v1/ws"
 			}
+			if cfg.BlockstreamAPIURL == "" {
+				cfg.BlockstreamAPIURL = "https://blockstream.info/api"
+			}
 			if cfg.NOWNodesAPIKey != "" && cfg.NOWNodesRPCURL == "" {
 				cfg.NOWNodesRPCURL = "https://btc.nownodes.io"
 			}
@@ -247,7 +254,7 @@ func Load() (Config, error) {
 				cfg.MempoolWSURL = "wss://mempool.space/signet/api/v1/ws"
 			}
 		}
-		if cfg.QuickNodeRPCURL == "" && cfg.NOWNodesRPCURL == "" && cfg.NOWNodesBlockbookURL == "" && cfg.MempoolAPIURL == "" {
+		if cfg.QuickNodeRPCURL == "" && cfg.NOWNodesRPCURL == "" && cfg.NOWNodesBlockbookURL == "" && cfg.MempoolAPIURL == "" && cfg.BlockstreamAPIURL == "" {
 			return Config{}, fmt.Errorf("BTC_PROVIDER_MODE=multi requires at least one configured external provider")
 		}
 	}

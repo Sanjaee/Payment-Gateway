@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"btc-gateway/api/internal/security"
+
 	"github.com/gorilla/websocket"
 )
 
@@ -44,6 +46,7 @@ func NewWSMonitor(manager *Manager, queueSize, maxAddrs int, logger *slog.Logger
 		dialer: &websocket.Dialer{
 			HandshakeTimeout: 10 * time.Second,
 			TLSClientConfig:  &tls.Config{MinVersion: tls.VersionTLS12},
+			NetDialContext:   security.SafeDialContext(manager != nil && manager.Network() == "regtest"),
 		},
 	}
 }

@@ -79,6 +79,22 @@ func BuildManagerFromConfig(cfg config.Config, logger *slog.Logger, opts ...func
 			providers = append(providers, p)
 		}
 
+		if cfg.BlockstreamAPIURL != "" {
+			p, err := reg.Build(ProviderEntryConfig{
+				Name:         "blockstream",
+				Kind:         "esplora",
+				Network:      cfg.Network,
+				EndpointURL:  cfg.BlockstreamAPIURL,
+				Priority:     cfg.BlockstreamPriority,
+				AllowPrivate: allowPrivate,
+				Timeout:      12 * time.Second,
+			})
+			if err != nil {
+				return nil, nil, fmt.Errorf("init blockstream provider: %w", err)
+			}
+			providers = append(providers, p)
+		}
+
 		if len(providers) == 0 {
 			return nil, nil, fmt.Errorf("no external bitcoin providers configured for %s in multi mode", cfg.Network)
 		}

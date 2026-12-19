@@ -40,6 +40,8 @@ func TestWSMonitorConnectParseAndShutdown(t *testing.T) {
 	}
 	mgr := NewManager(ManagerConfig{Network: "mainnet", Mode: "multi"}, []BitcoinProvider{ea})
 	mon := NewWSMonitor(mgr, 16, 100, nil)
+	// Loopback test server override only inside unit test.
+	mon.dialer.NetDialContext = nil
 	mon.SetAddresses([]string{"bc1qaddr1"})
 
 	ctx, cancel := context.WithCancel(context.Background())

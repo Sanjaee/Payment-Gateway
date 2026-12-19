@@ -151,16 +151,37 @@ func SafeDialContext(allowPrivate bool) func(ctx context.Context, network, addr 
 		if len(ips) == 0 {
 			return nil, fmt.Errorf("webhook host resolved to no addresses")
 		}
-		var safeIP net.IP
+		// Validate EVERY resolved IP before dialing to defeat DNS-rebinding SSRF.
+		var ipv4s, ipv6s []net.IP
 		for _, ipAddr := range ips {
 			if IsBlockedIP(ipAddr.IP) {
 				return nil, fmt.Errorf("blocked connection to non-public IP %s", ipAddr.IP.String())
 			}
-			if safeIP == nil {
-				safeIP = ipAddr.IP
+			if ipAddr.IP.To4() != nil {
+				ipv4s = append(ipv4s, ipAddr.IP)
+			} else {
+				ipv6s = append(ipv6s, ipAddr.IP)
 			}
 		}
-		return dialer.DialContext(ctx, netProto, net.JoinHostPort(safeIP.String(), port))
+		// Prefer IPv4 first (Docker bridges often lack IPv6 routing) and fall back across
+		// all validated A/AAAA records when a single provider IP is unreachable.
+		ordered := append(ipv4s, ipv6s...)
+		var lastErr error
+		for _, ip := range ordered {
+			perDial := dialer
+			if len(ordered) > 1 {
+				perDial = &net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}
+			}
+			conn, dErr := perDial.DialContext(ctx, netProto, net.JoinHostPort(ip.String(), port))
+			if dErr == nil {
+				return conn, nil
+			}
+			lastErr = dErr
+			if ctx.Err() != nil {
+				break
+			}
+		}
+		return nil, lastErr
 	}
 }
 

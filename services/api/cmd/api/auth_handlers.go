@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/mail"
@@ -30,10 +31,65 @@ func (s *Server) handleGetRates(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		result["BTC"] = q
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"base":  "BTC",
 		"rates": result,
-	})
+	}
+	if s.priceFeed != nil {
+		payload["market"] = s.priceFeed.Snapshot()
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *Server) handleGetLiveRates(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if s.priceFeed == nil {
+		writeError(w, http.StatusServiceUnavailable, "rates_unavailable", "Live price feed is not initialized")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.priceFeed.Snapshot())
+}
+
+func (s *Server) handleRatesSSE(w http.ResponseWriter, r *http.Request) {
+	if s.priceFeed == nil {
+		writeError(w, http.StatusServiceUnavailable, "rates_unavailable", "Live price feed is not initialized")
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming_unsupported", "Streaming unsupported")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	sub, unsub := s.priceFeed.Subscribe()
+	defer unsub()
+
+	heartbeat := time.NewTicker(20 * time.Second)
+	defer heartbeat.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case snap, open := <-sub:
+			if !open {
+				return
+			}
+			encoded, err := json.Marshal(snap)
+			if err != nil {
+				continue
+			}
+			_, _ = fmt.Fprintf(w, "event: market.tick\ndata: %s\n\n", string(encoded))
+			flusher.Flush()
+		case <-heartbeat.C:
+			_, _ = fmt.Fprint(w, ": heartbeat\n\n")
+			flusher.Flush()
+		}
+	}
 }
 
 func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {

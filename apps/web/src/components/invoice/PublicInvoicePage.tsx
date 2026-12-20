@@ -4,6 +4,7 @@ import React, { use, useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Clock, AlertTriangle, ExternalLink, Zap } from 'lucide-react';
 import { apiRequest } from '@/lib/api/client';
+import { formatAssetUsd, useLiveMarketRates } from '@/lib/api/market';
 import { ChainIcon } from '@/components/ui/ChainIcon';
 import { formatBtcFromSats, formatSats, shortHash } from '@/lib/utils';
 import {
@@ -118,6 +119,7 @@ export function PublicInvoicePage({
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
   const [regtestBusy, setRegtestBusy] = useState(false);
   const [isSnapEmbed, setIsSnapEmbed] = useState(false);
+  const { market } = useLiveMarketRates();
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -315,8 +317,13 @@ export function PublicInvoicePage({
                 <div className="text-3xl font-semibold tracking-tight tabular-nums">
                   {amountDisplay} {asset}
                 </div>
-                <div className="text-xs text-[var(--fg-muted)]">
-                  {asset === 'USDC' ? 'USDC (SPL Token on Solana)' : 'Native SOL on Solana'}
+                <div className="text-xs text-[var(--fg-muted)] flex items-center justify-center gap-2">
+                  <span>{asset === 'USDC' ? 'USDC (SPL Token on Solana)' : 'Native SOL on Solana'}</span>
+                  {formatAssetUsd(asset, Number(amountDisplay), market) && (
+                    <span className="rounded-full border border-[var(--border)] px-2 py-0.5 tabular-nums text-[var(--fg)]">
+                      ≈ {formatAssetUsd(asset, Number(amountDisplay), market)}
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -525,8 +532,13 @@ export function PublicInvoicePage({
               <div className="text-3xl font-semibold tracking-tight tabular-nums">
                 {btcAmountStr} BTC
               </div>
-              <div className="text-xs text-[var(--fg-muted)]">
-                {formatSats(reqSats)} sats
+              <div className="text-xs text-[var(--fg-muted)] flex items-center justify-center gap-2">
+                <span>{formatSats(reqSats)} sats</span>
+                {formatAssetUsd('BTC', reqSats / 100_000_000, market) && (
+                  <span className="rounded-full border border-[var(--border)] px-2 py-0.5 tabular-nums text-[var(--fg)]">
+                    ≈ {formatAssetUsd('BTC', reqSats / 100_000_000, market)}
+                  </span>
+                )}
               </div>
             </div>
 

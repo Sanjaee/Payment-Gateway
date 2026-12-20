@@ -14,6 +14,7 @@ import {
   StatusBadge
 } from '@/components/ui/primitives';
 import { apiRequest, fetchAuthMe } from '@/lib/api/client';
+import { formatAssetUsd, useLiveMarketRates } from '@/lib/api/market';
 import type { TransactionListItem } from '@/lib/api/schemas';
 import { getExplorerTxUrl } from '@/lib/bitcoin/networks';
 import { cn, formatBtcFromSats, formatDateTime, formatSats, shortHash } from '@/lib/utils';
@@ -45,6 +46,7 @@ function solscanTxUrl(network: string, sig: string): string {
 
 export default function TransactionsPage() {
   const [chainFilter, setChainFilter] = useState<'all' | 'bitcoin' | 'solana'>('all');
+  const { market } = useLiveMarketRates();
   const { data: me } = useQuery({ queryKey: ['auth-me'], queryFn: fetchAuthMe });
   const { data, isLoading } = useQuery({
     queryKey: ['transactions'],
@@ -68,6 +70,7 @@ export default function TransactionsPage() {
       invoice_id: tx.invoice_id,
       amount: `${formatBtcFromSats(tx.amount_sats)} BTC`,
       amountSub: `${formatSats(tx.amount_sats)} sats`,
+      fiatAmount: formatAssetUsd('BTC', tx.amount_sats / 100_000_000, market),
       address: tx.address,
       sender_address: tx.sender_address,
       progress: `${tx.confirmations} conf ${tx.block_height ? `@ #${tx.block_height}` : '(mempool)'}`,
@@ -89,6 +92,7 @@ export default function TransactionsPage() {
       invoice_id: tx.invoice_id,
       amount: `${tx.amount_display} ${tx.asset}`,
       amountSub: `Solana ${tx.network}`,
+      fiatAmount: formatAssetUsd(tx.asset, Number(tx.amount_display), market),
       address: tx.address,
       sender_address: tx.sender_address ?? '',
       progress: tx.slot_or_height > 0 ? `slot #${tx.slot_or_height}` : tx.status,
@@ -100,7 +104,7 @@ export default function TransactionsPage() {
     return [...btcRows, ...solRows]
       .filter((r) => chainFilter === 'all' || r.chain === chainFilter)
       .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-  }, [data?.transactions, data?.solana_transactions, chainFilter, me]);
+  }, [data?.transactions, data?.solana_transactions, chainFilter, me, market]);
 
   return (
     <DashboardShell>
@@ -113,28 +117,28 @@ export default function TransactionsPage() {
             </p>
           </div>
           <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5 text-xs">
-            {([
-              { id: 'all', label: 'All' },
-              { id: 'bitcoin', label: 'BTC' },
-              { id: 'solana', label: 'SOL / USDC' }
-            ] as const).map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setChainFilter(f.id)}
-                className={cn(
-                  'rounded-md px-3 py-1.5 font-medium transition-colors cursor-pointer',
-                  chainFilter === f.id
-                    ? f.id === 'solana'
-                      ? 'bg-violet-500/15 text-violet-300'
-                      : 'bg-[#F7931A]/15 text-[#F7931A]'
-                    : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'
-                )}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
+              {([
+                { id: 'all', label: 'All' },
+                { id: 'bitcoin', label: 'BTC' },
+                { id: 'solana', label: 'SOL / USDC' }
+              ] as const).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setChainFilter(f.id)}
+                  className={cn(
+                    'rounded-md px-3 py-1.5 font-medium transition-colors cursor-pointer',
+                    chainFilter === f.id
+                      ? f.id === 'solana'
+                        ? 'bg-violet-500/15 text-violet-300'
+                        : 'bg-[#F7931A]/15 text-[#F7931A]'
+                      : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                  )}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
         </div>
 
         <Card>
@@ -200,7 +204,10 @@ export default function TransactionsPage() {
                         <td className="py-2.5 pr-3 font-mono">{tx.invoice_id || '—'}</td>
                         <td className="py-2.5 pr-3 font-medium tabular-nums">
                           <div>{tx.amount}</div>
-                          <div className="text-[10px] text-[var(--fg-muted)]">{tx.amountSub}</div>
+                          <div className="text-[10px] text-[var(--fg-muted)]">
+                            {tx.amountSub}
+                            {tx.fiatAmount ? ` · ≈ ${tx.fiatAmount}` : ''}
+                          </div>
                         </td>
                         <td className="py-2.5 pr-3 font-mono">
                           <div>{shortHash(tx.address, 10, 8)}</div>

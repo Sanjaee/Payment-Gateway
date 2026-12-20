@@ -3,9 +3,11 @@ package blockchain
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"btc-gateway/api/internal/provider"
@@ -17,6 +19,7 @@ type ReconcilerConfig struct {
 	WorkerCount    int
 	QueueSize      int
 	PollInterval   time.Duration
+	RequestPacing  time.Duration
 	MaxAddrsPerRun int
 	MaxPendingTxs  int
 	Logger         *slog.Logger
@@ -27,14 +30,15 @@ type ReconcilerConfig struct {
 // WebSocket notifications are treated as wake-up hints only; PostgreSQL state changes
 // are always verified via provider queries and persisted idempotently.
 type Reconciler struct {
-	cfg        ReconcilerConfig
-	manager    *provider.Manager
-	wsMonitor  *provider.WSMonitor
-	repo       *repository.Repository
-	logger     *slog.Logger
-	triggerCh  chan string
-	jobMu      sync.Mutex
-	lastRunErr string
+	cfg           ReconcilerConfig
+	manager       *provider.Manager
+	wsMonitor     *provider.WSMonitor
+	repo          *repository.Repository
+	logger        *slog.Logger
+	triggerCh     chan string
+	jobMu         sync.Mutex
+	lastRunErr    string
+	lastFullSweep time.Time
 }
 
 func NewReconciler(cfg ReconcilerConfig, manager *provider.Manager, wsMonitor *provider.WSMonitor, repo *repository.Repository) *Reconciler {
@@ -46,6 +50,9 @@ func NewReconciler(cfg ReconcilerConfig, manager *provider.Manager, wsMonitor *p
 	}
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = 15 * time.Second
+	}
+	if cfg.RequestPacing <= 0 {
+		cfg.RequestPacing = 350 * time.Millisecond
 	}
 	if cfg.MaxAddrsPerRun <= 0 {
 		cfg.MaxAddrsPerRun = 200
@@ -216,6 +223,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, reason string) error {
 
 	var (
 		mu             sync.Mutex
+		hitRateLimit   atomic.Bool
 		txsDiscovered  int
 		confsUpdated   int
 		addrsChecked   int
@@ -224,22 +232,29 @@ func (r *Reconciler) Reconcile(ctx context.Context, reason string) error {
 		firstWorkerErr error
 	)
 
-	// Bounded worker pool over monitored addresses.
-	addrCh := make(chan string, len(addrs))
-	for _, a := range addrs {
-		addrCh <- a
-	}
-	close(addrCh)
+	// When a provider WebSocket is connected, avoid re-polling all addresses every scheduled tick;
+	// only do a full sweep on startup/reconnect/failover/block/ws_address_tx or every 3 minutes.
+	skipFullAddrSweep := reason == "scheduled" &&
+		snap.WSConnected &&
+		!r.lastFullSweep.IsZero() &&
+		time.Since(r.lastFullSweep) < 3*time.Minute
 
-	workers := min(r.cfg.WorkerCount, max(1, len(addrs)))
-	if len(addrs) > 0 {
+	if !skipFullAddrSweep && len(addrs) > 0 {
+		// Bounded worker pool over monitored addresses.
+		addrCh := make(chan string, len(addrs))
+		for _, a := range addrs {
+			addrCh <- a
+		}
+		close(addrCh)
+
+		workers := min(r.cfg.WorkerCount, max(1, len(addrs)))
 		var wg sync.WaitGroup
 		for i := 0; i < workers; i++ {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
 				for addr := range addrCh {
-					if ctx.Err() != nil {
+					if ctx.Err() != nil || hitRateLimit.Load() {
 						return
 					}
 					aCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
@@ -251,6 +266,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, reason string) error {
 							firstWorkerErr = txErr
 						}
 						mu.Unlock()
+						if errors.Is(txErr, provider.ErrRateLimited) {
+							hitRateLimit.Store(true)
+							return
+						}
 						continue
 					}
 
@@ -290,10 +309,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, reason string) error {
 					mu.Lock()
 					addrsChecked++
 					mu.Unlock()
+
+					if r.cfg.RequestPacing > 0 {
+						select {
+						case <-ctx.Done():
+							return
+						case <-time.After(r.cfg.RequestPacing):
+						}
+					}
 				}
 			}()
 		}
 		wg.Wait()
+		if !hitRateLimit.Load() {
+			r.lastFullSweep = time.Now()
+		}
 	}
 
 	// Also reconcile known pending/broadcast transactions by txid (catches withdrawals & stuck mempool txs).

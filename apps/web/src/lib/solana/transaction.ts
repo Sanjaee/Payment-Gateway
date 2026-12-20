@@ -35,39 +35,66 @@ export interface SOLTransferDraft {
   lamports: bigint;
   recentBlockhash: string;
   estimatedFeeLamports: bigint;
+  platformFee?: {
+    address: string;
+    lamports: bigint;
+  } | null;
 }
 
 /**
- * Serializes a legacy Solana message for a native SystemProgram.transfer instruction.
+ * Serializes a legacy Solana message with 1 or 2 atomic SystemProgram.transfer instructions
+ * (recipient + optional non-custodial platform fee output to the dedicated Solana treasury).
  */
 export function buildSOLTransferMessage(draft: SOLTransferDraft): Uint8Array {
   if (draft.lamports <= BigInt(0)) {
     throw new Error('Transfer lamports must be positive');
   }
-  const fromBytes = decodeSolanaAddress(draft.fromAddress);
-  const toBytes = decodeSolanaAddress(draft.toAddress);
-  const sysBytes = decodeSolanaAddress(SYSTEM_PROGRAM_ID);
+  const hasFee = Boolean(draft.platformFee && draft.platformFee.lamports > BigInt(0));
+  const fromAddr = draft.fromAddress.trim();
+  const toAddr = draft.toAddress.trim();
+  const feeAddr = draft.platformFee?.address.trim() ?? '';
+
+  const keyEntries: Array<{ addr: string; bytes: Uint8Array }> = [];
+  const keyIndex = new Map<string, number>();
+  const addKey = (addr: string): number => {
+    const existing = keyIndex.get(addr);
+    if (existing !== undefined) return existing;
+    const idx = keyEntries.length;
+    keyEntries.push({ addr, bytes: decodeSolanaAddress(addr) });
+    keyIndex.set(addr, idx);
+    return idx;
+  };
+
+  const fromIdx = addKey(fromAddr);
+  const toIdx = addKey(toAddr);
+  const feeIdx = hasFee ? addKey(feeAddr) : -1;
+  const sysIdx = addKey(SYSTEM_PROGRAM_ID);
   const blockhashBytes = decodeSolanaAddress(draft.recentBlockhash);
 
-  // Header: numRequiredSignatures=1, numReadonlySignedAccounts=0, numReadonlyUnsignedAccounts=1
+  // Header: numRequiredSignatures=1, numReadonlySignedAccounts=0, numReadonlyUnsignedAccounts=1 (SystemProgram)
   const header = new Uint8Array([1, 0, 1]);
-  const accountKeys = concatBytes([encodeCompactU16(3), fromBytes, toBytes, sysBytes]);
+  const accountKeys = concatBytes([encodeCompactU16(keyEntries.length), ...keyEntries.map((k) => k.bytes)]);
 
-  // SystemProgram Transfer instruction: u32 LE index = 2, u64 LE lamports
-  const ixData = new Uint8Array(12);
-  const dv = new DataView(ixData.buffer);
-  dv.setUint32(0, 2, true);
-  dv.setBigUint64(4, draft.lamports, true);
+  const makeTransferIx = (destIdx: number, amount: bigint): Uint8Array => {
+    const ixData = new Uint8Array(12);
+    const dv = new DataView(ixData.buffer);
+    dv.setUint32(0, 2, true);
+    dv.setBigUint64(4, amount, true);
+    return concatBytes([
+      new Uint8Array([sysIdx]),
+      encodeCompactU16(2),
+      new Uint8Array([fromIdx, destIdx]),
+      encodeCompactU16(ixData.length),
+      ixData
+    ]);
+  };
 
-  const instruction = concatBytes([
-    new Uint8Array([2]), // programIdIndex = SystemProgram
-    encodeCompactU16(2),
-    new Uint8Array([0, 1]), // account indices: from (0), to (1)
-    encodeCompactU16(ixData.length),
-    ixData
-  ]);
+  const instructions: Uint8Array[] = [makeTransferIx(toIdx, draft.lamports)];
+  if (hasFee && draft.platformFee) {
+    instructions.push(makeTransferIx(feeIdx, draft.platformFee.lamports));
+  }
 
-  return concatBytes([header, accountKeys, blockhashBytes, encodeCompactU16(1), instruction]);
+  return concatBytes([header, accountKeys, blockhashBytes, encodeCompactU16(instructions.length), ...instructions]);
 }
 
 export function serializeSignedLegacyTransaction(message: Uint8Array, signature: Uint8Array): Uint8Array {

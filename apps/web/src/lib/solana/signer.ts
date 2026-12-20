@@ -12,17 +12,23 @@ export interface SignedSolanaTxResult {
   fromAddress: string;
   toAddress: string;
   lamports: bigint;
+  platformFeeLamports: bigint;
   estimatedFeeLamports: bigint;
 }
 
 /**
  * Signs a Solana native SOL transfer strictly inside the local client vault after verifying
- * destination, exact integer lamports, and network against explicit user authorization.
+ * destination, exact integer lamports, optional platform fee (<=10% safety cap), and network.
  */
 export function signSOLTransferLocally(
   masterSeed: Uint8Array,
   draft: SOLTransferDraft,
-  expected: { toAddress: string; lamports: bigint; network: SolanaNetwork },
+  expected: {
+    toAddress: string;
+    lamports: bigint;
+    network: SolanaNetwork;
+    platformFee?: { address: string; lamports: bigint } | null;
+  },
   derivationPath = "m/44'/501'/0'/0'"
 ): SignedSolanaTxResult {
   if (draft.network !== expected.network) {
@@ -33,6 +39,19 @@ export function signSOLTransferLocally(
   }
   if (draft.lamports !== expected.lamports || draft.lamports <= BigInt(0)) {
     throw new Error('Transfer amount mismatch before signing');
+  }
+  const draftFee = draft.platformFee && draft.platformFee.lamports > BigInt(0) ? draft.platformFee : null;
+  const expFee = expected.platformFee && expected.platformFee.lamports > BigInt(0) ? expected.platformFee : null;
+  if (Boolean(draftFee) !== Boolean(expFee)) {
+    throw new Error('Platform fee presence mismatch before signing');
+  }
+  if (draftFee && expFee) {
+    if (draftFee.address.trim() !== expFee.address.trim() || draftFee.lamports !== expFee.lamports) {
+      throw new Error('Platform fee mismatch before signing');
+    }
+    if (draftFee.lamports * BigInt(10000) > draft.lamports * BigInt(1000)) {
+      throw new Error('Security check failed: Solana platform fee exceeds 10% safety cap.');
+    }
   }
 
   const kp = deriveSolanaKeypairFromSeed(masterSeed, derivationPath);
@@ -50,6 +69,7 @@ export function signSOLTransferLocally(
       fromAddress: kp.publicAddress,
       toAddress: draft.toAddress,
       lamports: draft.lamports,
+      platformFeeLamports: draftFee?.lamports ?? BigInt(0),
       estimatedFeeLamports: draft.estimatedFeeLamports
     };
   } finally {

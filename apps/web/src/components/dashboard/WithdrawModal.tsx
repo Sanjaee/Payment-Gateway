@@ -21,6 +21,7 @@ import {
   SelectValue
 } from '@/components/ui/select';
 import { apiRequest, fetchAuthMe } from '@/lib/api/client';
+import { formatAssetUsd, useLiveMarketRates } from '@/lib/api/market';
 import type { WalletBalances, WalletSummary, WithdrawalRecord } from '@/lib/api/schemas';
 import { parseBtcStringToSats, validateBitcoinAddress } from '@/lib/bitcoin/address';
 import { signAndFinalizePsbt } from '@/lib/bitcoin/signer';
@@ -43,6 +44,8 @@ export function WithdrawModal({
 }) {
   const queryClient = useQueryClient();
   const { isUnlocked, unlockedFingerprint, seed, unlockWithPassword } = useVaultStore();
+  const { market } = useLiveMarketRates();
+  const btcFiat = (sats: number) => formatAssetUsd('BTC', sats / 100_000_000, market);
 
   const { data: me } = useQuery({
     queryKey: ['auth-me'],
@@ -348,13 +351,13 @@ export function WithdrawModal({
       setSlideDir('forward');
       setPrepared(null);
       setCompleted(broadcasted);
-      if (broadcasted.txid) {
-        markTxNotified(`btc:out:${broadcasted.txid}`);
+      if (!broadcasted.txid || markTxNotified(`btc:out:${broadcasted.txid}`)) {
+        const sentFiat = btcFiat(broadcasted.amount_sats);
+        toast({
+          title: 'BTC Sent',
+          description: `-${formatBtcFromSats(broadcasted.amount_sats)} BTC${sentFiat ? ` (≈ ${sentFiat})` : ''}`
+        });
       }
-      toast({
-        title: 'BTC Sent',
-        description: `-${formatBtcFromSats(broadcasted.amount_sats)} BTC`
-      });
       await queryClient.invalidateQueries({ queryKey: ['withdrawals'] });
       await queryClient.invalidateQueries({ queryKey: ['wallet-me'] });
       await queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
@@ -394,12 +397,22 @@ export function WithdrawModal({
               <span className="text-[var(--fg-muted)]">Amount</span>
               <span className="font-semibold tracking-tight tabular-nums text-[var(--fg)]">
                 {formatBtcFromSats(completed.amount_sats)} BTC
+                {btcFiat(completed.amount_sats) && (
+                  <span className="ml-1.5 font-normal text-[var(--fg-muted)]">
+                    ≈ {btcFiat(completed.amount_sats)}
+                  </span>
+                )}
               </span>
             </div>
             <div className="flex items-center justify-between gap-3">
               <span className="text-[var(--fg-muted)]">Network fee</span>
               <span className="font-medium tabular-nums text-[var(--fg)]">
                 {formatSats(completed.fee_sats)} sats
+                {btcFiat(completed.fee_sats) && (
+                  <span className="ml-1.5 font-normal text-[var(--fg-muted)]">
+                    ≈ {btcFiat(completed.fee_sats)}
+                  </span>
+                )}
               </span>
             </div>
             {(completed.platform_fee_sats ?? 0) > 0 && (
@@ -407,6 +420,11 @@ export function WithdrawModal({
                 <span className="text-[var(--fg-muted)]">Platform fee</span>
                 <span className="font-medium tabular-nums text-[var(--fg)]">
                   {formatSats(completed.platform_fee_sats)} sats
+                  {btcFiat(completed.platform_fee_sats) && (
+                    <span className="ml-1.5 font-normal text-[var(--fg-muted)]">
+                      ≈ {btcFiat(completed.platform_fee_sats)}
+                    </span>
+                  )}
                 </span>
               </div>
             )}
@@ -478,8 +496,13 @@ export function WithdrawModal({
                   >
                     {formatBtcFromSats(displayedAvailableSats)} BTC
                   </div>
+                  {btcFiat(displayedAvailableSats) && (
+                    <div className="text-[11px] text-[var(--fg-muted)] tabular-nums">
+                      ≈ {btcFiat(displayedAvailableSats)}
+                    </div>
+                  )}
                 </div>
-                <div className="text-right">
+                <div className="text-right space-y-1">
                   <div className="text-xs font-medium tabular-nums text-[var(--fg-muted)]">
                     {formatSats(displayedAvailableSats)} sats
                   </div>
@@ -545,6 +568,11 @@ export function WithdrawModal({
                     }}
                     required
                   />
+                  {sendSats > 0 && btcFiat(sendSats) && (
+                    <div className="mt-1 text-[11px] text-[var(--fg-muted)] tabular-nums">
+                      ≈ {btcFiat(sendSats)}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <Label>Fee Priority</Label>
@@ -572,12 +600,20 @@ export function WithdrawModal({
                   <span className="text-[var(--fg-muted)]">Withdraw amount</span>
                   <span className="font-semibold tracking-tight tabular-nums">
                     {formatBtcFromSats(sendSats)} BTC
+                    {sendSats > 0 && btcFiat(sendSats) && (
+                      <span className="ml-1.5 font-normal text-[var(--fg-muted)]">
+                        ≈ {btcFiat(sendSats)}
+                      </span>
+                    )}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-[var(--fg-muted)]">Est. network fee</span>
                   <span className="font-medium tabular-nums text-[var(--fg-muted)]">
                     ~{formatSats(estMinerFeeSats)} sats
+                    {estMinerFeeSats > 0 && btcFiat(estMinerFeeSats) && (
+                      <span className="ml-1.5">≈ {btcFiat(estMinerFeeSats)}</span>
+                    )}
                   </span>
                 </div>
                 {feeBps > 0 && (
@@ -586,7 +622,9 @@ export function WithdrawModal({
                       Platform fee ({(feeBps / 100).toFixed(2)}%)
                     </span>
                     <span className="font-medium tabular-nums text-[var(--fg-muted)]">
-                      {estPlatformFeeSats > 0 ? `${formatSats(estPlatformFeeSats)} sats` : '0 sats (below min)'}
+                      {estPlatformFeeSats > 0
+                        ? `${formatSats(estPlatformFeeSats)} sats${btcFiat(estPlatformFeeSats) ? ` ≈ ${btcFiat(estPlatformFeeSats)}` : ''}`
+                        : '0 sats (below min)'}
                     </span>
                   </div>
                 )}
@@ -605,6 +643,11 @@ export function WithdrawModal({
                       }`}
                     >
                       {formatBtcFromSats(Math.max(0, remainingAfterSats))} BTC
+                      {remainingAfterSats > 0 && btcFiat(remainingAfterSats) && (
+                        <span className="ml-1.5 font-normal text-[var(--fg-muted)]">
+                          ≈ {btcFiat(remainingAfterSats)}
+                        </span>
+                      )}
                     </span>
                   )}
                 </div>
@@ -637,13 +680,25 @@ export function WithdrawModal({
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[var(--fg-muted)]">Send Amount</span>
-                  <span className="font-semibold tracking-tight tabular-nums">
-                    {formatBtcFromSats(prepared.amount_sats)} BTC ({formatSats(prepared.amount_sats)} sats)
-                  </span>
+                  <div className="text-right tabular-nums">
+                    <div className="font-semibold tracking-tight">
+                      {formatBtcFromSats(prepared.amount_sats)} BTC ({formatSats(prepared.amount_sats)} sats)
+                    </div>
+                    {btcFiat(prepared.amount_sats) && (
+                      <div className="text-[10px] text-[var(--fg-muted)]">≈ {btcFiat(prepared.amount_sats)}</div>
+                    )}
+                  </div>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[var(--fg-muted)]">Network Fee ({prepared.fee_rate_sat_vb} sat/vB)</span>
-                  <span className="font-medium tabular-nums">{formatSats(prepared.fee_sats)} sats</span>
+                  <span className="font-medium tabular-nums">
+                    {formatSats(prepared.fee_sats)} sats
+                    {btcFiat(prepared.fee_sats) && (
+                      <span className="ml-1.5 font-normal text-[var(--fg-muted)]">
+                        ≈ {btcFiat(prepared.fee_sats)}
+                      </span>
+                    )}
+                  </span>
                 </div>
                 {(prepared.platform_fee_sats ?? 0) > 0 && (
                   <div className="flex justify-between gap-3">
@@ -655,6 +710,7 @@ export function WithdrawModal({
                         {formatBtcFromSats(prepared.platform_fee_sats)} BTC ({formatSats(prepared.platform_fee_sats)} sats)
                       </div>
                       <div className="font-mono text-[10px] text-[var(--fg-muted)]">
+                        {btcFiat(prepared.platform_fee_sats) ? `≈ ${btcFiat(prepared.platform_fee_sats)} · ` : ''}
                         {shortHash(prepared.platform_fee_address, 10, 8)}
                       </div>
                     </div>
@@ -662,9 +718,16 @@ export function WithdrawModal({
                 )}
                 <div className="flex justify-between border-t border-[var(--border)] pt-2">
                   <span className="text-[var(--fg-muted)]">Total Spend (Send + Fees)</span>
-                  <span className="font-semibold tracking-tight tabular-nums text-[#F7931A]">
-                    {formatBtcFromSats(prepared.amount_sats + prepared.fee_sats + (prepared.platform_fee_sats ?? 0))} BTC
-                  </span>
+                  <div className="text-right tabular-nums">
+                    <div className="font-semibold tracking-tight text-[#F7931A]">
+                      {formatBtcFromSats(prepared.amount_sats + prepared.fee_sats + (prepared.platform_fee_sats ?? 0))} BTC
+                    </div>
+                    {btcFiat(prepared.amount_sats + prepared.fee_sats + (prepared.platform_fee_sats ?? 0)) && (
+                      <div className="text-[10px] text-[var(--fg-muted)]">
+                        ≈ {btcFiat(prepared.amount_sats + prepared.fee_sats + (prepared.platform_fee_sats ?? 0))}
+                      </div>
+                    )}
+                  </div>
                 </div>
                 {prepared.change_sats > 0 && (
                   <div className="flex justify-between text-[var(--fg-muted)]">

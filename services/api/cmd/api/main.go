@@ -120,6 +120,8 @@ func main() {
 	go solMgr.RunHealthLoop(ctx)
 
 	ratesSvc := rates.NewService(cfg.ExchangeRateMode, redisClient)
+	priceFeed := rates.NewPriceFeed(cfg.ExchangeRateMode, redisClient, logger)
+	go priceFeed.Run(ctx)
 	invoiceSvc := invoice.NewService(repo, ratesSvc, cfg.Network, cfg.PublicBaseURL)
 	withdrawSvc := withdrawal.NewServiceWithProvider(repo, providerMgr, cfg.Network, withdrawal.PlatformFeeConfig{
 		FeeBPS:                  cfg.PlatformFeeBPS,
@@ -141,7 +143,7 @@ func main() {
 		}()
 	}
 
-	srv := NewServer(cfg, repo, redisClient, localRPC, providerMgr, solMgr, ratesSvc, invoiceSvc, withdrawSvc, hub, logger)
+	srv := NewServer(cfg, repo, redisClient, localRPC, providerMgr, solMgr, ratesSvc, priceFeed, invoiceSvc, withdrawSvc, hub, logger)
 	handler := observability.HTTPMiddleware(logger)(srv.Router())
 
 	httpServer := &http.Server{

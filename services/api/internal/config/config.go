@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"btc-gateway/api/internal/address"
+	"btc-gateway/api/internal/solana"
 )
 
 type Config struct {
@@ -78,11 +79,14 @@ type Config struct {
 	OtelEndpoint            string
 	ScannerPollSeconds      int
 	MigrationsDir           string
-	PlatformFeeBPS          int
-	PlatformTreasuryXpub    string
-	PlatformFeeMinSats      int64
-	MaxSingleWithdrawalSats int64
-	AdminEmails             []string
+	PlatformFeeBPS             int
+	PlatformTreasuryXpub       string
+	PlatformFeeMinSats         int64
+	SolPlatformFeeBPS          int
+	SolPlatformTreasuryAddress string
+	SolPlatformFeeMinLamports  int64
+	MaxSingleWithdrawalSats    int64
+	AdminEmails                []string
 }
 
 func Load() (Config, error) {
@@ -165,6 +169,25 @@ func Load() (Config, error) {
 	platformFeeMinSats, err := strconv.ParseInt(getEnv("PLATFORM_FEE_MIN_SATS", "546"), 10, 64)
 	if err != nil || platformFeeMinSats < 546 {
 		platformFeeMinSats = 546
+	}
+
+	solPlatformFeeBPSStr := getEnv("SOL_PLATFORM_FEE_BPS", "")
+	solPlatformFeeBPS := platformFeeBPS
+	if solPlatformFeeBPSStr != "" {
+		solPlatformFeeBPS, err = strconv.Atoi(solPlatformFeeBPSStr)
+		if err != nil || solPlatformFeeBPS < 0 || solPlatformFeeBPS > 1000 {
+			return Config{}, fmt.Errorf("invalid SOL_PLATFORM_FEE_BPS %q: must be integer 0..1000", solPlatformFeeBPSStr)
+		}
+	}
+	solPlatformTreasury := strings.TrimSpace(getEnv("SOL_PLATFORM_TREASURY_ADDRESS", ""))
+	if solPlatformTreasury != "" {
+		if err := solana.ValidateAddress(solPlatformTreasury); err != nil {
+			return Config{}, fmt.Errorf("invalid SOL_PLATFORM_TREASURY_ADDRESS: %w", err)
+		}
+	}
+	solPlatformFeeMinLamports, err := strconv.ParseInt(getEnv("SOL_PLATFORM_FEE_MIN_LAMPORTS", "1000"), 10, 64)
+	if err != nil || solPlatformFeeMinLamports < 1000 {
+		solPlatformFeeMinLamports = 1000
 	}
 
 	maxSingleWithdrawalSats, err := strconv.ParseInt(getEnv("MAX_SINGLE_WITHDRAWAL_SATS", "0"), 10, 64)
@@ -258,11 +281,14 @@ func Load() (Config, error) {
 		OtelEndpoint:            getEnv("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
 		ScannerPollSeconds:      pollSeconds,
 		MigrationsDir:           getEnv("MIGRATIONS_DIR", "migrations"),
-		PlatformFeeBPS:          platformFeeBPS,
-		PlatformTreasuryXpub:    platformTreasuryXpub,
-		PlatformFeeMinSats:      platformFeeMinSats,
-		MaxSingleWithdrawalSats: maxSingleWithdrawalSats,
-		AdminEmails:             adminEmails,
+		PlatformFeeBPS:             platformFeeBPS,
+		PlatformTreasuryXpub:       platformTreasuryXpub,
+		PlatformFeeMinSats:         platformFeeMinSats,
+		SolPlatformFeeBPS:          solPlatformFeeBPS,
+		SolPlatformTreasuryAddress: solPlatformTreasury,
+		SolPlatformFeeMinLamports:  solPlatformFeeMinLamports,
+		MaxSingleWithdrawalSats:    maxSingleWithdrawalSats,
+		AdminEmails:                adminEmails,
 	}
 
 	// Default hosted endpoints ONLY when explicitly in multi-provider mode on mainnet/signet.
@@ -321,6 +347,10 @@ func Load() (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+func (c Config) SolPlatformFeeEnabled() bool {
+	return c.SolPlatformFeeBPS > 0 && c.SolPlatformTreasuryAddress != ""
 }
 
 func (c Config) IsAdminEmail(email string) bool {

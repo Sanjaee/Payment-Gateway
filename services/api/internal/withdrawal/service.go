@@ -98,6 +98,11 @@ type Service struct {
 	network        string
 	pfCfg          PlatformFeeConfig
 	broadcastLocks sync.Map
+
+	feeCacheMu     sync.RWMutex
+	feeCache       FeeEstimate
+	feeCacheAt     time.Time
+	feeCacheTTL    time.Duration
 }
 
 func NewService(repo *repository.Repository, rpc *bitcoin.RPCClient, network string, pfCfg PlatformFeeConfig) *Service {
@@ -147,14 +152,30 @@ func ComputePlatformFeeSats(amountSats int64, feeBPS int, minSats int64, enabled
 }
 
 func (s *Service) EstimateFees(ctx context.Context) FeeEstimate {
+	s.feeCacheMu.RLock()
+	if !s.feeCacheAt.IsZero() && s.feeCache.Network == s.network && time.Since(s.feeCacheAt) < s.feeCacheTTL {
+		cached := s.feeCache
+		s.feeCacheMu.RUnlock()
+		return cached
+	}
+	s.feeCacheMu.RUnlock()
+
 	var (
-		slow, normal, fast       int
+		slow, normal, fast        int
 		errSlow, errNorm, errFast error
+		providerOK                bool
 	)
 	if s.chain != nil {
-		slow, errSlow = s.chain.EstimateSmartFeeSatPerVB(ctx, 12)
-		normal, errNorm = s.chain.EstimateSmartFeeSatPerVB(ctx, 6)
-		fast, errFast = s.chain.EstimateSmartFeeSatPerVB(ctx, 2)
+		fCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		slow, errSlow = s.chain.EstimateSmartFeeSatPerVB(fCtx, 12)
+		if errSlow == nil && fCtx.Err() == nil {
+			providerOK = true
+			normal, errNorm = s.chain.EstimateSmartFeeSatPerVB(fCtx, 6)
+			if errNorm == nil && fCtx.Err() == nil {
+				fast, errFast = s.chain.EstimateSmartFeeSatPerVB(fCtx, 2)
+			}
+		}
 	}
 
 	if errSlow != nil || slow < 1 {
@@ -167,7 +188,7 @@ func (s *Service) EstimateFees(ctx context.Context) FeeEstimate {
 		fast = max(5, normal)
 	}
 
-	return FeeEstimate{
+	est := FeeEstimate{
 		Network:            s.network,
 		SlowSatVB:          slow,
 		NormalSatVB:        normal,
@@ -178,6 +199,16 @@ func (s *Service) EstimateFees(ctx context.Context) FeeEstimate {
 		PlatformFeeMinSats: s.pfCfg.MinSats,
 		PlatformFeeEnabled: s.pfCfg.Enabled(),
 	}
+	ttl := 15 * time.Second
+	if providerOK {
+		ttl = 60 * time.Second
+	}
+	s.feeCacheMu.Lock()
+	s.feeCache = est
+	s.feeCacheAt = time.Now()
+	s.feeCacheTTL = ttl
+	s.feeCacheMu.Unlock()
+	return est
 }
 
 func (s *Service) MaxSpendableSats(ctx context.Context, walletID uuid.UUID, destAddress string, feeRateSatVB int) (int64, int64, int64, error) {

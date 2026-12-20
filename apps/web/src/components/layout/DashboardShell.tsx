@@ -29,6 +29,11 @@ import {
   X
 } from 'lucide-react';
 import { apiRequest, fetchAuthMe, setCSRFToken } from '@/lib/api/client';
+import {
+  formatAssetUsd,
+  getLatestMarketSnapshot,
+  useLiveMarketRates
+} from '@/lib/api/market';
 import { connectGatewayWebSocket } from '@/lib/api/ws';
 import { markTxNotified, toast, wasTxRecentlyNotified } from '@/lib/stores/toastStore';
 import { useThemeStore } from '@/lib/stores/themeStore';
@@ -70,6 +75,8 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
 
   const { theme, toggleTheme } = useThemeStore();
   const { isUnlocked, lockVault, unlockMasterVault, wsConnected, setWsConnected } = useVaultStore();
+  // Keep shared singleton SSE live market stream active across all dashboard routes.
+  useLiveMarketRates();
 
   const { data: me, isLoading, isError } = useQuery({
     queryKey: ['auth-me'],
@@ -120,6 +127,11 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
       },
       onEvent: (evt) => {
         const direction = String(evt.data?.direction ?? '');
+        const liveMarket = getLatestMarketSnapshot();
+        const fiatSuffix = (asset: string, amt: number) => {
+          const text = formatAssetUsd(asset, amt, liveMarket);
+          return text ? ` (≈ ${text})` : '';
+        };
         if (isBtcTxEvent(evt.event) && direction === 'incoming') {
           const amountSats = Number(evt.data?.amount_sats ?? 0);
           const txid = String(evt.data?.txid ?? '');
@@ -127,7 +139,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
           if (amountSats > 0 && markTxNotified(dedupKey)) {
             toast({
               title: 'BTC Received',
-              description: `+${formatBtcFromSats(amountSats)} BTC`,
+              description: `+${formatBtcFromSats(amountSats)} BTC${fiatSuffix('BTC', amountSats / 100_000_000)}`,
               actionLabel: 'View',
               onAction: () => router.push('/transactions')
             });
@@ -143,7 +155,9 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
             toast({
               title: 'BTC Sent',
               description:
-                amountSats > 0 ? `-${formatBtcFromSats(amountSats)} BTC` : 'Transaction broadcast',
+                amountSats > 0
+                  ? `-${formatBtcFromSats(amountSats)} BTC${fiatSuffix('BTC', amountSats / 100_000_000)}`
+                  : 'Transaction broadcast',
               actionLabel: 'View',
               onAction: () => router.push('/transactions')
             });
@@ -156,7 +170,9 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
           if (markTxNotified(`sol:out:${sig || evt.seq}`)) {
             toast({
               title: `${asset} Sent`,
-              description: amountDisplay ? `-${amountDisplay} ${asset}` : 'Transaction broadcast',
+              description: amountDisplay
+                ? `-${amountDisplay} ${asset}${fiatSuffix(asset, Number(amountDisplay))}`
+                : 'Transaction broadcast',
               actionLabel: 'View',
               onAction: () => router.push('/transactions')
             });
@@ -170,7 +186,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
             if (markTxNotified(dedupKey)) {
               toast({
                 title: `${asset} Received`,
-                description: `+${amountDisplay} ${asset}`,
+                description: `+${amountDisplay} ${asset}${fiatSuffix(asset, Number(amountDisplay))}`,
                 actionLabel: 'View',
                 onAction: () => router.push('/transactions')
               });
@@ -181,7 +197,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
               if (markTxNotified(dedupKey)) {
                 toast({
                   title: `${asset} Sent`,
-                  description: `-${amountDisplay} ${asset}`,
+                  description: `-${amountDisplay} ${asset}${fiatSuffix(asset, Number(amountDisplay))}`,
                   actionLabel: 'View',
                   onAction: () => router.push('/transactions')
                 });

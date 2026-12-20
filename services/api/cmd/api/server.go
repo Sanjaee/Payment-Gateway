@@ -38,6 +38,7 @@ type Server struct {
 	providerMgr       *provider.Manager
 	solMgr            *provider.SolanaManager
 	ratesSvc          *rates.Service
+	priceFeed         *rates.PriceFeed
 	invoiceSvc        *invoice.Service
 	withdrawSvc       *withdrawal.Service
 	hub               *websocket.Hub
@@ -55,6 +56,7 @@ func NewServer(
 	providerMgr *provider.Manager,
 	solMgr *provider.SolanaManager,
 	ratesSvc *rates.Service,
+	priceFeed *rates.PriceFeed,
 	invoiceSvc *invoice.Service,
 	withdrawSvc *withdrawal.Service,
 	hub *websocket.Hub,
@@ -68,6 +70,7 @@ func NewServer(
 		providerMgr: providerMgr,
 		solMgr:      solMgr,
 		ratesSvc:    ratesSvc,
+		priceFeed:   priceFeed,
 		invoiceSvc:  invoiceSvc,
 		withdrawSvc: withdrawSvc,
 		hub:         hub,
@@ -91,6 +94,8 @@ func (s *Server) Router() http.Handler {
 	r.Get("/api/v1/health", s.handleHealth)
 	r.Get("/api/v1/network/status", s.handleNetworkStatus)
 	r.Get("/api/v1/rates", s.handleGetRates)
+	r.Get("/api/v1/rates/live", s.handleGetLiveRates)
+	r.Get("/api/v1/rates/stream", s.handleRatesSSE)
 
 	// Google OAuth & Non-Custodial Wallet Auth Endpoints
 	r.Group(func(ogr chi.Router) {

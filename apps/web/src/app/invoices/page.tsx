@@ -32,8 +32,25 @@ import {
   SelectTrigger,
   SelectValue
 } from '@/components/ui/select';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle
+} from '@/components/ui/alert-dialog';
 import { apiRequest } from '@/lib/api/client';
+import {
+  formatAssetUsd,
+  formatMarketSource,
+  formatUsd,
+  useLiveMarketRates
+} from '@/lib/api/market';
 import type { InvoiceRecord } from '@/lib/api/schemas';
+import { toast } from '@/lib/stores/toastStore';
 import { cn, formatBtcFromSats, formatDateTime, formatSats, shortHash } from '@/lib/utils';
 
 type CreateAssetOption = 'BTC' | 'SOL' | 'USDC';
@@ -143,6 +160,9 @@ export default function InvoicesPage() {
   const [statusFilter, setStatusFilter] = useState('');
   const [selectedRow, setSelectedRow] = useState<UnifiedInvoiceRow | null>(null);
   const [createErr, setCreateErr] = useState('');
+  const [pendingCreateValues, setPendingCreateValues] = useState<CreateInvoiceForm | null>(null);
+  const [creatingInvoice, setCreatingInvoice] = useState(false);
+  const { market, streamConnected: ratesStreamConnected } = useLiveMarketRates();
 
   const { data: btcData } = useQuery({
     queryKey: ['invoices', statusFilter],
@@ -211,6 +231,7 @@ export default function InvoicesPage() {
     handleSubmit,
     reset,
     setValue,
+    watch,
     formState: { errors, isSubmitting }
   } = useForm<CreateInvoiceForm>({
     resolver: zodResolver(CreateInvoiceSchema),
@@ -220,6 +241,18 @@ export default function InvoicesPage() {
       description: 'Order Payment'
     }
   });
+
+  const watchedAmount = watch('amount');
+  const watchedAmountNum = Number((watchedAmount ?? '').trim());
+  const createFiatPreview =
+    Number.isFinite(watchedAmountNum) && watchedAmountNum > 0
+      ? formatAssetUsd(selectedAsset, watchedAmountNum, market)
+      : '';
+  const activeAssetPrice = market?.assets?.[selectedAsset];
+  const spotPriceText =
+    activeAssetPrice && activeAssetPrice.usd > 0 ? formatUsd(activeAssetPrice.usd) : '';
+  const spotChange24h = activeAssetPrice?.change_24h_pct ?? 0;
+  const isFeedLive = Boolean(market?.connected && ratesStreamConnected);
 
   const handleAssetChange = (asset: CreateAssetOption) => {
     setSelectedAsset(asset);
@@ -235,9 +268,21 @@ export default function InvoicesPage() {
     return `${origin}/checkout/${publicId}`;
   };
 
-  const onSubmit = async (values: CreateInvoiceForm) => {
+  const onSubmit = (values: CreateInvoiceForm) => {
     setCreateErr('');
+    const num = Number((values.amount ?? '').trim());
+    if (!Number.isFinite(num) || num <= 0) {
+      setCreateErr('Amount must be a positive number.');
+      return;
+    }
+    setPendingCreateValues(values);
+  };
+
+  const executeCreateInvoice = async (values: CreateInvoiceForm) => {
+    setCreateErr('');
+    setCreatingInvoice(true);
     try {
+      const fiatHint = formatAssetUsd(selectedAsset, Number((values.amount ?? '').trim()), market);
       if (selectedAsset === 'BTC') {
         const res = await apiRequest<{ invoice: InvoiceRecord }>('/api/v1/invoices', {
           method: 'POST',
@@ -252,6 +297,11 @@ export default function InvoicesPage() {
         await queryClient.invalidateQueries({ queryKey: ['invoices'] });
         await queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
         const inv = res.invoice;
+        setPendingCreateValues(null);
+        toast({
+          title: 'Invoice Created',
+          description: `${inv.btc_amount} BTC${fiatHint ? ` (≈ ${fiatHint})` : ''} • ${inv.public_id}`
+        });
         setSelectedRow({
           key: `btc-${inv.id}`,
           public_id: inv.public_id,
@@ -291,6 +341,11 @@ export default function InvoicesPage() {
         await queryClient.invalidateQueries({ queryKey: ['multichain-invoices'] });
         await queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
         const inv = res.invoice;
+        setPendingCreateValues(null);
+        toast({
+          title: 'Invoice Created',
+          description: `${inv.expected_amount} ${inv.asset}${fiatHint ? ` (≈ ${fiatHint})` : ''} • ${inv.id_public}`
+        });
         setSelectedRow({
           key: `sol-${inv.id}`,
           public_id: inv.id_public,
@@ -310,7 +365,10 @@ export default function InvoicesPage() {
         });
       }
     } catch (err) {
+      setPendingCreateValues(null);
       setCreateErr(err instanceof Error ? err.message : 'Failed to create invoice');
+    } finally {
+      setCreatingInvoice(false);
     }
   };
 
@@ -443,7 +501,29 @@ export default function InvoicesPage() {
               <CardHeader>
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <CardTitle>Create Payment Invoice</CardTitle>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <CardTitle>Create Payment Invoice</CardTitle>
+                      {spotPriceText && (
+                        <div
+                          title={`Live USD price via ${formatMarketSource(activeAssetPrice?.source)}`}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg)] px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-[var(--fg)]"
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              isFeedLive ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+                            }`}
+                          />
+                          <span className="text-[var(--fg-muted)]">{selectedAsset}</span>
+                          <span>{spotPriceText}</span>
+                          {spotChange24h !== 0 && (
+                            <span className={spotChange24h >= 0 ? 'text-emerald-400' : 'text-red-400'}>
+                              {spotChange24h >= 0 ? '+' : ''}
+                              {spotChange24h.toFixed(2)}%
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
                     <CardDescription>
                       Generates a hosted invoice link (<span className="font-mono">/checkout/{'{id}'}</span>) for BTC, SOL, or USDC (SPL).
                     </CardDescription>
@@ -488,6 +568,11 @@ export default function InvoicesPage() {
                       {...register('amount')}
                       placeholder={selectedAsset === 'BTC' ? '0.00100000' : selectedAsset === 'SOL' ? '0.500000000' : '25.00'}
                     />
+                    {createFiatPreview && (
+                      <p className="text-[11px] text-[var(--fg-muted)] mt-1 tabular-nums">
+                        ≈ {createFiatPreview} USD
+                      </p>
+                    )}
                     {errors.amount && (
                       <p className="text-[11px] text-red-400 mt-1">{errors.amount.message}</p>
                     )}
@@ -541,10 +626,10 @@ export default function InvoicesPage() {
                     <Button
                       type="submit"
                       className="w-full"
-                      disabled={isSubmitting || (selectedAsset !== 'BTC' && !activeSolWallet)}
+                      disabled={isSubmitting || creatingInvoice || (selectedAsset !== 'BTC' && !activeSolWallet)}
                     >
                       <Plus className="h-4 w-4" />{' '}
-                      {isSubmitting ? 'Creating...' : `Create ${selectedAsset} Invoice`}
+                      {creatingInvoice ? 'Creating...' : `Create ${selectedAsset} Invoice`}
                     </Button>
                   </div>
                 </form>
@@ -612,7 +697,16 @@ export default function InvoicesPage() {
                           <td className="py-2.5 pr-4">{row.external_id || '—'}</td>
                           <td className="py-2.5 pr-4 font-medium tabular-nums">
                             <div>{row.amount_label}</div>
-                            <div className="text-[10px] text-[var(--fg-muted)]">{row.sub_label}</div>
+                            <div className="text-[10px] text-[var(--fg-muted)]">
+                              {row.sub_label}
+                              {(() => {
+                                const amt = row.btc
+                                  ? row.btc.required_sats / 100_000_000
+                                  : Number(row.sol?.expected_amount ?? '0');
+                                const f = formatAssetUsd(row.asset, amt, market);
+                                return f ? ` · ≈ ${f}` : '';
+                              })()}
+                            </div>
                           </td>
                           <td className="py-2.5 pr-4 font-mono">{shortHash(row.address, 10, 8)}</td>
                           <td className="py-2.5 pr-4">
@@ -804,6 +898,15 @@ export default function InvoicesPage() {
                 <span className="font-semibold tracking-tight tabular-nums">
                   {selectedRow.amount_label}
                   {selectedRow.btc ? ` (${formatSats(selectedRow.btc.required_sats)} sats)` : ''}
+                  {(() => {
+                    const amt = selectedRow.btc
+                      ? selectedRow.btc.required_sats / 100_000_000
+                      : Number(selectedRow.sol?.expected_amount ?? '0');
+                    const f = formatAssetUsd(selectedRow.asset, amt, market);
+                    return f ? (
+                      <span className="ml-1.5 font-normal text-[var(--fg-muted)]">≈ {f}</span>
+                    ) : null;
+                  })()}
                 </span>
               </div>
               {selectedRow.btc ? (
@@ -873,6 +976,113 @@ export default function InvoicesPage() {
             </div>
           )}
         </Modal>
+
+        <AlertDialog
+          open={Boolean(pendingCreateValues)}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen && !creatingInvoice) {
+              setPendingCreateValues(null);
+            }
+          }}
+        >
+          <AlertDialogContent className="border-[var(--border)] bg-[var(--surface)] text-[var(--fg)]">
+            <AlertDialogHeader>
+              <AlertDialogTitle>Confirm Create Invoice</AlertDialogTitle>
+              <AlertDialogDescription className="text-[var(--fg-muted)]">
+                Please double-check the invoice details before generating the hosted checkout link.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            {pendingCreateValues && (
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3.5 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--fg-muted)]">Asset &amp; Chain</span>
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--fg)]">
+                    <ChainIcon chain={selectedAsset === 'BTC' ? 'bitcoin' : 'solana'} size="sm" />
+                    {selectedAsset === 'BTC'
+                      ? 'Bitcoin (BTC)'
+                      : selectedAsset === 'SOL'
+                        ? 'Solana (SOL)'
+                        : 'USDC (SPL)'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--fg-muted)]">Amount</span>
+                  <div className="text-right tabular-nums">
+                    <div className="font-semibold text-[var(--fg)]">
+                      {pendingCreateValues.amount} {selectedAsset}
+                    </div>
+                    {formatAssetUsd(
+                      selectedAsset,
+                      Number((pendingCreateValues.amount ?? '').trim()),
+                      market
+                    ) && (
+                      <div className="text-[11px] text-[var(--fg-muted)]">
+                        ≈{' '}
+                        {formatAssetUsd(
+                          selectedAsset,
+                          Number((pendingCreateValues.amount ?? '').trim()),
+                          market
+                        )}{' '}
+                        USD
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--fg-muted)]">
+                    {selectedAsset === 'BTC' ? 'Address Type' : 'Receiving Address'}
+                  </span>
+                  <span className="font-mono text-[var(--fg)]">
+                    {selectedAsset === 'BTC'
+                      ? pendingCreateValues.script_type === 'bip86'
+                        ? 'BIP86 Taproot'
+                        : 'BIP84 Native SegWit'
+                      : activeSolWallet
+                        ? shortHash(activeSolWallet.public_address, 8, 6)
+                        : '—'}
+                  </span>
+                </div>
+                {pendingCreateValues.external_id?.trim() && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[var(--fg-muted)]">Order ID</span>
+                    <span className="font-mono text-[var(--fg)]">
+                      {pendingCreateValues.external_id.trim()}
+                    </span>
+                  </div>
+                )}
+                {pendingCreateValues.description?.trim() && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[var(--fg-muted)]">Description</span>
+                    <span className="text-right text-[var(--fg)] truncate max-w-[220px]">
+                      {pendingCreateValues.description.trim()}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+            <AlertDialogFooter>
+              <AlertDialogCancel
+                disabled={creatingInvoice}
+                className="border-[var(--border)] bg-transparent text-[var(--fg)] hover:bg-[var(--surface-muted)]"
+              >
+                Cancel
+              </AlertDialogCancel>
+              <AlertDialogAction
+                disabled={creatingInvoice}
+                data-testid="confirm-create-invoice-btn"
+                onClick={(e) => {
+                  e.preventDefault();
+                  if (pendingCreateValues) {
+                    void executeCreateInvoice(pendingCreateValues);
+                  }
+                }}
+                className="bg-[#F7931A] text-slate-950 font-semibold hover:bg-[#e58512]"
+              >
+                {creatingInvoice ? 'Creating...' : 'Confirm & Create Invoice'}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </div>
     </DashboardShell>
   );

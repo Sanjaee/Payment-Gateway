@@ -2,8 +2,11 @@ package main
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -377,12 +380,22 @@ func (s *Server) handleSolanaLatestBlockhash(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadGateway, "solana_rpc_error", "Failed to fetch latest Solana blockhash")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"network":                 s.cfg.SolNetwork,
-		"blockhash":               bh.Blockhash,
-		"last_valid_block_height": bh.LastValidBlockHeight,
-		"estimated_fee_lamports":  5000,
-	})
+	enabled := s.cfg.SolPlatformFeeEnabled()
+	minWithdraw := solana.MinWithdrawalLamports(s.cfg.SolPlatformFeeBPS, s.cfg.SolPlatformFeeMinLamports, enabled)
+	resp := map[string]any{
+		"network":                   s.cfg.SolNetwork,
+		"blockhash":                 bh.Blockhash,
+		"last_valid_block_height":   bh.LastValidBlockHeight,
+		"estimated_fee_lamports":    5000,
+		"platform_fee_enabled":      enabled,
+		"platform_fee_bps":          s.cfg.SolPlatformFeeBPS,
+		"platform_fee_min_lamports": s.cfg.SolPlatformFeeMinLamports,
+		"min_withdrawal_lamports":   minWithdraw,
+	}
+	if enabled {
+		resp["platform_treasury_address"] = s.cfg.SolPlatformTreasuryAddress
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleSolanaBroadcast(w http.ResponseWriter, r *http.Request) {
@@ -392,9 +405,10 @@ func (s *Server) handleSolanaBroadcast(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		TxBase64 string `json:"tx_base64"`
-		To       string `json:"to_address"`
-		Lamports int64  `json:"lamports"`
+		TxBase64            string `json:"tx_base64"`
+		To                  string `json:"to_address"`
+		Lamports            int64  `json:"lamports"`
+		PlatformFeeLamports int64  `json:"platform_fee_lamports"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "Invalid request body")
@@ -410,16 +424,47 @@ func (s *Server) handleSolanaBroadcast(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_tx", "Transaction payload failed base64 or size verification")
 		return
 	}
-	if strings.TrimSpace(req.To) != "" {
-		if err := solana.ValidateAddress(req.To); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_destination", "Invalid destination Solana address")
-			return
-		}
+	dest := strings.TrimSpace(req.To)
+	if err := solana.ValidateAddress(dest); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_destination", "Invalid destination Solana address")
+		return
 	}
+	if req.Lamports <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid_amount", "Withdrawal amount must be positive")
+		return
+	}
+	feeEnabled := s.cfg.SolPlatformFeeEnabled()
+	minWithdraw := solana.MinWithdrawalLamports(s.cfg.SolPlatformFeeBPS, s.cfg.SolPlatformFeeMinLamports, feeEnabled)
+	if req.Lamports < minWithdraw {
+		writeError(w, http.StatusBadRequest, "min_withdrawal_not_met", fmt.Sprintf("Minimum SOL withdrawal is %s SOL (%d lamports)", solana.FormatBaseUnits(minWithdraw, 9), minWithdraw))
+		return
+	}
+	expectedFee := solana.ComputePlatformFeeLamports(req.Lamports, s.cfg.SolPlatformFeeBPS, s.cfg.SolPlatformFeeMinLamports, feeEnabled)
+	if err := solana.VerifySignedSOLWithdrawalTx(rawBytes, dest, req.Lamports, s.cfg.SolPlatformTreasuryAddress, expectedFee); err != nil {
+		writeError(w, http.StatusBadRequest, "platform_fee_mismatch", err.Error())
+		return
+	}
+
 	sig, err := s.solMgr.SendTransaction(r.Context(), rawB64)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "broadcast_failed", err.Error())
 		return
+	}
+	var pubID string
+	if expectedFee > 0 {
+		var rnd [10]byte
+		_, _ = rand.Read(rnd[:])
+		pubID = "swd_" + hex.EncodeToString(rnd[:])
+		_ = s.repo.InsertSolanaPlatformFeeRecord(r.Context(), repository.SolanaPlatformFeeInput{
+			Network:                  s.cfg.SolNetwork,
+			WithdrawalPublicID:       pubID,
+			MerchantID:               u.MerchantID,
+			FeeBPS:                   s.cfg.SolPlatformFeeBPS,
+			WithdrawalAmountLamports: req.Lamports,
+			FeeLamports:              expectedFee,
+			TreasuryAddress:          s.cfg.SolPlatformTreasuryAddress,
+			TxID:                     sig,
+		})
 	}
 	_ = s.repo.InsertAudit(r.Context(), repository.AuditLogInput{
 		UserID:       &u.UserID,
@@ -432,7 +477,7 @@ func (s *Server) handleSolanaBroadcast(w http.ResponseWriter, r *http.Request) {
 		ResourceID:   sig,
 		IPAddress:    s.clientIPString(r),
 		UserAgent:    r.UserAgent(),
-		Metadata:     map[string]any{"sol_network": s.cfg.SolNetwork, "lamports": req.Lamports, "to_address": strings.TrimSpace(req.To)},
+		Metadata:     map[string]any{"sol_network": s.cfg.SolNetwork, "lamports": req.Lamports, "platform_fee_lamports": expectedFee, "to_address": dest},
 	})
 	if solWallet, wErr := s.repo.GetActiveSolanaWalletForMerchant(r.Context(), u.MerchantID, s.cfg.SolNetwork); wErr == nil {
 		_ = s.repo.UpsertSolanaWalletTransaction(r.Context(), repository.SolanaWalletTxInput{
@@ -445,7 +490,7 @@ func (s *Server) handleSolanaBroadcast(w http.ResponseWriter, r *http.Request) {
 			Direction:           "outgoing",
 			AmountUnits:         req.Lamports,
 			AmountDisplay:       solana.FormatBaseUnits(req.Lamports, 9),
-			Address:             strings.TrimSpace(req.To),
+			Address:             dest,
 			CounterpartyAddress: solWallet.PublicAddress,
 			Status:              "broadcast",
 			BlockTime:           time.Now().UTC(),
@@ -458,16 +503,19 @@ func (s *Server) handleSolanaBroadcast(w http.ResponseWriter, r *http.Request) {
 		"merchant_id": u.MerchantID.String(),
 		"timestamp":   time.Now().UTC().Format(time.RFC3339),
 		"data": map[string]any{
-			"signature":      sig,
-			"asset":          "SOL",
-			"direction":      "outgoing",
-			"lamports":       req.Lamports,
-			"amount_display": solana.FormatBaseUnits(req.Lamports, 9),
-			"to_address":     strings.TrimSpace(req.To),
+			"signature":             sig,
+			"asset":                 "SOL",
+			"direction":             "outgoing",
+			"lamports":              req.Lamports,
+			"platform_fee_lamports": expectedFee,
+			"amount_display":        solana.FormatBaseUnits(req.Lamports, 9),
+			"to_address":            dest,
 		},
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"signature": sig,
-		"network":   s.cfg.SolNetwork,
+		"signature":             sig,
+		"network":               s.cfg.SolNetwork,
+		"platform_fee_lamports": expectedFee,
+		"withdrawal_public_id":  pubID,
 	})
 }

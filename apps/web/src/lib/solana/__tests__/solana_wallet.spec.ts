@@ -89,4 +89,42 @@ describe('Solana non-custodial wallet (SLIP-0010 Ed25519)', () => {
       })
     ).toThrow(/network mismatch/);
   });
+
+  it('builds and signs atomic 2-instruction SOL withdrawal with platform fee and enforces 10% cap', async () => {
+    const seed = await mnemonicToMasterSeed(TEST_MNEMONIC, '');
+    const sender = deriveSolanaKeypairFromSeed(seed, "m/44'/501'/0'/0'");
+    const dest = SOLANA_NETWORKS['mainnet-beta'].usdcMint;
+    const treasury = '9Cr8imaw1Nb8s9KEzNTbhonPwhAVjdcVEJtaCTWqeSeV';
+    const blockhash = '11111111111111111111111111111111';
+
+    const feeObj = { address: treasury, lamports: BigInt(2_000_000) };
+    const draft = {
+      network: 'devnet' as const,
+      fromAddress: sender.publicAddress,
+      toAddress: dest,
+      lamports: BigInt(100_000_000),
+      recentBlockhash: blockhash,
+      estimatedFeeLamports: BigInt(5000),
+      platformFee: feeObj
+    };
+
+    const signed = signSOLTransferLocally(seed, draft, {
+      toAddress: dest,
+      lamports: BigInt(100_000_000),
+      network: 'devnet',
+      platformFee: feeObj
+    });
+    expect(signed.platformFeeLamports).toBe(BigInt(2_000_000));
+    expect(verifySolanaSignature(buildSOLTransferMessage(draft), signed.signature, sender.publicAddress)).toBe(true);
+
+    // Reject >10% platform fee safety cap.
+    const badFee = { address: treasury, lamports: BigInt(15_000_000) };
+    expect(() =>
+      signSOLTransferLocally(
+        seed,
+        { ...draft, platformFee: badFee },
+        { toAddress: dest, lamports: BigInt(100_000_000), network: 'devnet', platformFee: badFee }
+      )
+    ).toThrow(/exceeds 10% safety cap/);
+  });
 });

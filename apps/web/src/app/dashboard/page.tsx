@@ -33,6 +33,12 @@ import {
   StatusBadge
 } from '@/components/ui/primitives';
 import { apiRequest } from '@/lib/api/client';
+import {
+  formatAssetUsd,
+  formatMarketSource,
+  formatUsd,
+  useLiveMarketRates
+} from '@/lib/api/market';
 import type { InvoiceRecord, TransactionListItem, WalletBalances, WalletSummary } from '@/lib/api/schemas';
 import { toast } from '@/lib/stores/toastStore';
 import { useVaultStore } from '@/lib/stores/vaultStore';
@@ -88,6 +94,7 @@ export default function DashboardPage() {
   const [mining, setMining] = useState(false);
   const [hideBalance, setHideBalance] = useState(false);
   const [activeChain, setActiveChain] = useState<'BTC' | 'SOL'>('BTC');
+  const { market, streamConnected: ratesStreamConnected } = useLiveMarketRates();
   const [depositOpen, setDepositOpen] = useState(false);
   const [withdrawOpen, setWithdrawOpen] = useState(false);
   const [solDepositOpen, setSolDepositOpen] = useState(false);
@@ -165,6 +172,22 @@ export default function DashboardPage() {
     data?.wallet?.accounts?.find((a) => a.purpose === 'bip84')?.primary_address ?? undefined;
   const btcTaprootAddress =
     data?.wallet?.accounts?.find((a) => a.purpose === 'bip86')?.primary_address ?? undefined;
+
+  const activeAssetPrice = market?.assets?.[activeChain];
+  const btcAmountNum = Number(data?.balances?.total_sats ?? 0) / 100_000_000;
+  const solAmountNum = Number(activeSolWallet?.sol_balance ?? '0');
+  const usdcAmountNum = Number(activeSolWallet?.usdc_balance ?? '0');
+  const activeUsdApprox = (() => {
+    if (!activeAssetPrice || activeAssetPrice.usd <= 0) return '';
+    if (activeChain === 'BTC') {
+      return formatUsd(btcAmountNum * activeAssetPrice.usd);
+    }
+    return formatUsd(solAmountNum * activeAssetPrice.usd + usdcAmountNum);
+  })();
+  const spotPriceText =
+    activeAssetPrice && activeAssetPrice.usd > 0 ? formatUsd(activeAssetPrice.usd) : '';
+  const change24h = activeAssetPrice?.change_24h_pct ?? 0;
+  const isFeedLive = Boolean(market?.connected && ratesStreamConnected);
 
   const handleMineBlock = async () => {
     setMining(true);
@@ -342,6 +365,27 @@ export default function DashboardPage() {
                     >
                       {hideBalance ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>
+                    {spotPriceText && (
+                      <div
+                        data-testid="live-market-price-pill"
+                        title={`Live USD price via ${formatMarketSource(activeAssetPrice?.source)}`}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg)] px-2.5 py-0.5 text-[11px] font-medium tabular-nums text-[var(--fg)]"
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            isFeedLive ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+                          }`}
+                        />
+                        <span className="text-[var(--fg-muted)]">{activeChain}</span>
+                        <span>{spotPriceText}</span>
+                        {change24h !== 0 && (
+                          <span className={change24h >= 0 ? 'text-emerald-400' : 'text-red-400'}>
+                            {change24h >= 0 ? '+' : ''}
+                            {change24h.toFixed(2)}%
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {activeChain === 'BTC' ? (
@@ -353,7 +397,9 @@ export default function DashboardPage() {
                         {hideBalance ? '******** BTC' : `${formatBtcFromSats(data.balances.total_sats)} BTC`}
                       </div>
                       <div className="mt-1 text-sm text-[var(--fg-muted)] tabular-nums">
-                        {hideBalance ? '****** sats' : `${formatSats(data.balances.total_sats)} sats`}
+                        {hideBalance
+                          ? '****** sats'
+                          : `${formatSats(data.balances.total_sats)} sats${activeUsdApprox ? ` · ≈ ${activeUsdApprox}` : ''}`}
                       </div>
                     </>
                   ) : (
@@ -369,7 +415,7 @@ export default function DashboardPage() {
                       <div className="mt-1 text-sm text-[var(--fg-muted)] tabular-nums">
                         {hideBalance
                           ? '****** USDC'
-                          : `${activeSolWallet?.usdc_balance ?? '0.000000'} USDC (SPL) · ${solNetwork.toUpperCase()}`}
+                          : `${activeSolWallet?.usdc_balance ?? '0.000000'} USDC (SPL)${activeUsdApprox ? ` · ≈ ${activeUsdApprox}` : ''} · ${solNetwork.toUpperCase()}`}
                       </div>
                     </>
                   )}
@@ -498,6 +544,7 @@ export default function DashboardPage() {
                         external_id: inv.external_id,
                         chain: 'bitcoin' as const,
                         asset: 'BTC',
+                        amountNum: inv.required_sats / 100_000_000,
                         amountLine: `${inv.btc_amount} BTC (${formatSats(inv.required_sats)} sats)`,
                         status: inv.status,
                         created_at: inv.created_at
@@ -508,6 +555,7 @@ export default function DashboardPage() {
                         external_id: inv.external_id,
                         chain: 'solana' as const,
                         asset: inv.asset,
+                        amountNum: Number(inv.expected_amount),
                         amountLine: `${inv.expected_amount} ${inv.asset}`,
                         status: inv.status,
                         created_at: inv.created_at
@@ -542,6 +590,9 @@ export default function DashboardPage() {
                                 </div>
                                 <div className="text-[var(--fg-muted)] mt-0.5 tabular-nums">
                                   {inv.amountLine}
+                                  {!hideBalance && formatAssetUsd(inv.asset, inv.amountNum, market)
+                                    ? ` · ≈ ${formatAssetUsd(inv.asset, inv.amountNum, market)}`
+                                    : ''}
                                 </div>
                               </div>
                             </div>
@@ -609,6 +660,11 @@ export default function DashboardPage() {
                                 {tx.direction === 'incoming' ? '+' : '-'}
                                 {formatBtcFromSats(tx.amount_sats)} BTC
                               </div>
+                              {!hideBalance && formatAssetUsd('BTC', tx.amount_sats / 100_000_000, market) && (
+                                <div className="text-[10px] text-[var(--fg-muted)] tabular-nums mb-0.5">
+                                  ≈ {formatAssetUsd('BTC', tx.amount_sats / 100_000_000, market)}
+                                </div>
+                              )}
                               <StatusBadge
                                 status={tx.status}
                                 label={
@@ -653,6 +709,11 @@ export default function DashboardPage() {
                               {tx.direction === 'incoming' ? '+' : '-'}
                               {tx.amount_display} {tx.asset}
                             </div>
+                            {!hideBalance && formatAssetUsd(tx.asset, Number(tx.amount_display), market) && (
+                              <div className="text-[10px] text-[var(--fg-muted)] tabular-nums mb-0.5">
+                                ≈ {formatAssetUsd(tx.asset, Number(tx.amount_display), market)}
+                              </div>
+                            )}
                             <StatusBadge status={tx.status} />
                           </div>
                         </div>

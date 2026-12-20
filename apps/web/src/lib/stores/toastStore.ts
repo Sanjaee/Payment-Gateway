@@ -19,10 +19,24 @@ interface ToastState {
   dismissToast: (id: string) => void;
 }
 
+const recentToastAt = new Map<string, { id: string; ts: number }>();
+
 export const useToastStore = create<ToastState>((set) => ({
   toasts: [],
   pushToast: (input) => {
-    const id = `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+    const contentKey = `${input.title}::${input.description ?? ''}`;
+    const now = Date.now();
+    const existing = recentToastAt.get(contentKey);
+    if (existing && now - existing.ts < 5_000) {
+      return existing.id;
+    }
+    const id = `${now}-${Math.random().toString(16).slice(2, 8)}`;
+    recentToastAt.set(contentKey, { id, ts: now });
+    if (recentToastAt.size > 100) {
+      for (const [k, v] of recentToastAt.entries()) {
+        if (now - v.ts >= 5_000) recentToastAt.delete(k);
+      }
+    }
     set((state) => ({
       toasts: [...state.toasts.slice(-2), { ...input, id }]
     }));

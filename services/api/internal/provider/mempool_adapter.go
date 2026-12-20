@@ -35,6 +35,10 @@ type EsploraAdapter struct {
 	subscribed  map[string]struct{}
 	maxSubs     int
 	wsConnected bool
+
+	feeMu      sync.RWMutex
+	feeCache   map[string]float64
+	feeCacheAt time.Time
 }
 
 func NewEsploraAdapter(cfg ProviderEntryConfig) (*EsploraAdapter, error) {
@@ -439,30 +443,65 @@ func (a *EsploraAdapter) BroadcastTransaction(ctx context.Context, txHex string)
 }
 
 func (a *EsploraAdapter) EstimateSmartFeeSatPerVB(ctx context.Context, confTarget int) (int, error) {
-	// Prefer Mempool.space recommended fees endpoint, fallback to Esplora /fee-estimates.
-	if data, err := a.doRequest(ctx, http.MethodGet, "/v1/fees/recommended", nil, ""); err == nil {
-		var rec struct {
-			FastestFee  int `json:"fastestFee"`
-			HalfHourFee int `json:"halfHourFee"`
-			HourFee     int `json:"hourFee"`
-			EconomyFee  int `json:"economyFee"`
-			MinimumFee  int `json:"minimumFee"`
+	pickRate := func(est map[string]float64) int {
+		for _, key := range []string{strconv.Itoa(confTarget), "6", "12", "144"} {
+			if v, ok := est[key]; ok && v > 0 {
+				r := int(v + 0.5)
+				if r < 1 {
+					r = 1
+				}
+				return r
+			}
 		}
-		if json.Unmarshal(data, &rec) == nil {
-			switch {
-			case confTarget <= 2 && rec.FastestFee > 0:
-				return rec.FastestFee, nil
-			case confTarget <= 6 && rec.HalfHourFee > 0:
-				return rec.HalfHourFee, nil
-			case rec.HourFee > 0:
-				return rec.HourFee, nil
-			case rec.EconomyFee > 0:
-				return rec.EconomyFee, nil
-			case rec.MinimumFee > 0:
-				return rec.MinimumFee, nil
+		return 1
+	}
+
+	a.feeMu.RLock()
+	if len(a.feeCache) > 0 && time.Since(a.feeCacheAt) < 60*time.Second {
+		r := pickRate(a.feeCache)
+		a.feeMu.RUnlock()
+		return r, nil
+	}
+	a.feeMu.RUnlock()
+
+	// For mempool.space-compatible backends, fetch /v1/fees/recommended once and cache all targets for 60s.
+	if a.kind == "mempool" {
+		if data, err := a.doRequest(ctx, http.MethodGet, "/v1/fees/recommended", nil, ""); err == nil {
+			var rec struct {
+				FastestFee  int `json:"fastestFee"`
+				HalfHourFee int `json:"halfHourFee"`
+				HourFee     int `json:"hourFee"`
+				EconomyFee  int `json:"economyFee"`
+				MinimumFee  int `json:"minimumFee"`
+			}
+			if json.Unmarshal(data, &rec) == nil {
+				est := map[string]float64{}
+				if rec.FastestFee > 0 {
+					est["2"] = float64(rec.FastestFee)
+				}
+				if rec.HalfHourFee > 0 {
+					est["6"] = float64(rec.HalfHourFee)
+				}
+				if rec.HourFee > 0 {
+					est["12"] = float64(rec.HourFee)
+				}
+				if rec.EconomyFee > 0 {
+					est["144"] = float64(rec.EconomyFee)
+				} else if rec.MinimumFee > 0 {
+					est["144"] = float64(rec.MinimumFee)
+				}
+				if len(est) > 0 {
+					a.feeMu.Lock()
+					a.feeCache = est
+					a.feeCacheAt = time.Now()
+					a.feeMu.Unlock()
+					return pickRate(est), nil
+				}
 			}
 		}
 	}
+
+	// Single lightweight Esplora /fee-estimates call (cached for 60s across all targets).
 	data, err := a.doRequest(ctx, http.MethodGet, "/fee-estimates", nil, "")
 	if err != nil {
 		return 0, err
@@ -471,16 +510,11 @@ func (a *EsploraAdapter) EstimateSmartFeeSatPerVB(ctx context.Context, confTarge
 	if err := json.Unmarshal(data, &est); err != nil {
 		return 0, err
 	}
-	for _, key := range []string{strconv.Itoa(confTarget), "6", "12", "144"} {
-		if v, ok := est[key]; ok && v > 0 {
-			r := int(v + 0.5)
-			if r < 1 {
-				r = 1
-			}
-			return r, nil
-		}
-	}
-	return 1, nil
+	a.feeMu.Lock()
+	a.feeCache = est
+	a.feeCacheAt = time.Now()
+	a.feeMu.Unlock()
+	return pickRate(est), nil
 }
 
 func (a *EsploraAdapter) SubscribeAddress(_ context.Context, address string) error {
@@ -502,7 +536,15 @@ func (a *EsploraAdapter) SubscribeAddress(_ context.Context, address string) err
 
 func (a *EsploraAdapter) HealthCheck(ctx context.Context) (*ProviderHealth, error) {
 	start := time.Now()
-	info, err := a.GetBlockchainInfo(ctx)
+	height, err := a.GetBlockHeight(ctx)
+	var tipHash string
+	if err == nil {
+		if tipData, hErr := a.doRequest(ctx, http.MethodGet, "/blocks/tip/hash", nil, ""); hErr == nil {
+			tipHash = strings.TrimSpace(string(tipData))
+		} else {
+			err = hErr
+		}
+	}
 	latency := time.Since(start).Milliseconds()
 	h := &ProviderHealth{
 		Name:          a.name,
@@ -524,8 +566,8 @@ func (a *EsploraAdapter) HealthCheck(ctx context.Context) (*ProviderHealth, erro
 		return h, err
 	}
 	h.Status = StatusHealthy
-	h.BlockHeight = info.Blocks
-	h.TipHash = info.BestBlockHash
+	h.BlockHeight = height
+	h.TipHash = tipHash
 	h.HashConsistent = true
 	return h, nil
 }

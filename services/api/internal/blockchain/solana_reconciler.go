@@ -365,6 +365,31 @@ func (r *SolanaReconciler) Reconcile(ctx context.Context, reason string) error {
 		}
 	}
 
+	// Reconcile pending Solana platform fee withdrawal records against on-chain signature statuses.
+	if feeSigs, fErr := r.repo.ListPendingSolanaPlatformFeeSigs(ctx, r.cfg.Network, 50); fErr == nil && len(feeSigs) > 0 {
+		stCtx, stCancel := context.WithTimeout(ctx, 10*time.Second)
+		statuses, sErr := r.manager.GetSignatureStatuses(stCtx, feeSigs)
+		stCancel()
+		if sErr == nil {
+			for i, st := range statuses {
+				if i >= len(feeSigs) || st == nil {
+					continue
+				}
+				if st.Err != nil {
+					_ = r.repo.UpdateSolanaPlatformFeeStatus(ctx, r.cfg.Network, feeSigs[i], "failed", st.Slot)
+					continue
+				}
+				c := string(st.ConfirmationStatus)
+				if c == "confirmed" || c == "finalized" {
+					_ = r.repo.UpdateSolanaPlatformFeeStatus(ctx, r.cfg.Network, feeSigs[i], c, st.Slot)
+					if st.Slot > maxSlot {
+						maxSlot = st.Slot
+					}
+				}
+			}
+		}
+	}
+
 	_ = r.repo.UpdateChainCheckpoint(ctx, "solana", r.cfg.Network, int64(maxSlot), lastSig, r.manager.ActiveProviderName(), hadGap)
 	return nil
 }

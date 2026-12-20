@@ -143,16 +143,65 @@ func (r *Repository) UpdateBlockchainCheckpoint(ctx context.Context, network str
 }
 
 func (r *Repository) SyncMonitoredAddresses(ctx context.Context, network string) error {
+	// Monitor only relevant addresses instead of every pre-derived gap-limit address:
+	// - used addresses (to track confirmations/spends/re-deposits)
+	// - derivation_index = 0 (primary deposit & change addresses)
+	// - addresses linked to active/pending invoices
+	// - change or platform fee addresses referenced by pending/broadcast/confirming withdrawals
 	_, err := r.pool.Exec(ctx, `
+		WITH active_addrs AS (
+			SELECT wa.address, wa.wallet_id, inv.id AS invoice_id, wa.address_role
+			FROM wallet_addresses wa
+			LEFT JOIN invoices inv ON inv.wallet_address_id = wa.id
+			WHERE wa.network = $1
+			  AND (
+			      wa.is_used = TRUE
+			      OR wa.derivation_index = 0
+			      OR (inv.id IS NOT NULL AND inv.status IN ('pending', 'detected', 'confirming', 'underpaid'))
+			      OR wa.address IN (
+			          SELECT change_address FROM withdrawals
+			          WHERE network = $1 AND change_address <> '' AND status IN ('pending_signature', 'broadcast', 'confirming')
+			          UNION
+			          SELECT platform_fee_address FROM withdrawals
+			          WHERE network = $1 AND platform_fee_address <> '' AND status IN ('pending_signature', 'broadcast', 'confirming')
+			      )
+			  )
+		)
 		INSERT INTO monitored_addresses (network, address, wallet_id, invoice_id, address_role, is_active, updated_at)
-		SELECT wa.network, wa.address, wa.wallet_id, inv.id, wa.address_role, TRUE, NOW()
-		FROM wallet_addresses wa
-		LEFT JOIN invoices inv ON inv.wallet_address_id = wa.id
-		WHERE wa.network = $1
+		SELECT $1, address, wallet_id, invoice_id, address_role, TRUE, NOW()
+		FROM active_addrs
 		ON CONFLICT (network, address) DO UPDATE SET
 			invoice_id = COALESCE(EXCLUDED.invoice_id, monitored_addresses.invoice_id),
 			is_active = TRUE,
 			updated_at = NOW()
+	`, network)
+	if err != nil {
+		return err
+	}
+	_, err = r.pool.Exec(ctx, `
+		UPDATE monitored_addresses ma
+		SET is_active = FALSE, updated_at = NOW()
+		WHERE ma.network = $1
+		  AND ma.is_active = TRUE
+		  AND NOT EXISTS (
+		      SELECT 1
+		      FROM wallet_addresses wa
+		      LEFT JOIN invoices inv ON inv.wallet_address_id = wa.id
+		      WHERE wa.network = $1
+		        AND wa.address = ma.address
+		        AND (
+		            wa.is_used = TRUE
+		            OR wa.derivation_index = 0
+		            OR (inv.id IS NOT NULL AND inv.status IN ('pending', 'detected', 'confirming', 'underpaid'))
+		            OR wa.address IN (
+		                SELECT change_address FROM withdrawals
+		                WHERE network = $1 AND change_address <> '' AND status IN ('pending_signature', 'broadcast', 'confirming')
+		                UNION
+		                SELECT platform_fee_address FROM withdrawals
+		                WHERE network = $1 AND platform_fee_address <> '' AND status IN ('pending_signature', 'broadcast', 'confirming')
+		            )
+		        )
+		  )
 	`, network)
 	return err
 }

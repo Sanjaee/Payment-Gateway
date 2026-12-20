@@ -206,6 +206,7 @@ func (s *Server) Router() http.Handler {
 
 	// Merchant Gateway Public REST API (/v1/*)
 	r.Route("/v1", func(vr chi.Router) {
+		vr.With(s.requireAPIKey("invoices:read")).Get("/currencies", s.handleGatewayListCurrencies)
 		vr.With(s.requireAPIKey("invoices:create")).Post("/invoices", s.handleGatewayCreateInvoice)
 		vr.With(s.requireAPIKey("invoices:read")).Get("/invoices", s.handleGatewayListInvoices)
 		vr.With(s.requireAPIKey("invoices:read")).Get("/invoices/{id}", s.handleGatewayGetInvoice)

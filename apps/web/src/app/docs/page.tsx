@@ -102,6 +102,7 @@ const TOC_ITEMS = [
   { id: 'architecture', label: 'Non-Custodial Architecture', icon: Lock, keywords: 'bip84 bip86 slip-0010 ed25519 xpub solana aes-256-gcm vault' },
   { id: 'authentication', label: 'Authentication & API Keys', icon: KeyRound, keywords: 'headers bearer pk sk scopes idempotency' },
   { id: 'ip-allowlist', label: 'IP Allowlist & Rate Limits', icon: Globe, keywords: 'cidr ipv4 ipv6 fail closed rate limit' },
+  { id: 'currencies', label: 'Currencies API', icon: Code2, keywords: 'currencies code btc sol usdc price api key v1/currencies' },
   { id: 'invoices', label: 'Create Invoice & White-Label', icon: Code2, keywords: 'post invoices btc sol usdc spl solana whitelabel hosted qr invoice_url status' },
   { id: 'invoice-layout', label: 'Hosted Invoice Layout', icon: FileText, keywords: 'hosted checkout layout preview qr btc sol usdc branding embed snap' },
   { id: 'whitelabel-sse', label: 'Realtime Checkout SSE', icon: Radio, keywords: 'eventsource underpaid overpaid confirmations stream' },
@@ -121,6 +122,28 @@ const INVOICE_STATUSES = [
   'expired',
   'late_payment',
   'failed'
+];
+
+const CURRENCIES_TABS: SnippetTab[] = [
+  {
+    id: 'curl',
+    label: 'cURL',
+    code: `curl -s https://zacrypt.com/v1/currencies \\
+  -H "X-API-Key: $ZACRYPT_PK" \\
+  -H "X-API-Secret: $ZACRYPT_SK"`
+  },
+  {
+    id: 'response',
+    label: 'JSON (200)',
+    code: `{
+  "currencies": [
+    { "code": "BTC", "currency": "BTC", "chain": "bitcoin", "network": "mainnet", "decimals": 8, "min_amount": "0.00000546", "price_usd": "85000.00" },
+    { "code": "SOL", "currency": "SOL", "chain": "solana", "network": "mainnet-beta", "decimals": 9, "min_amount": "0.000100000", "price_usd": "180.00" },
+    { "code": "USDC_SOL", "currency": "USDC", "chain": "solana", "network": "mainnet-beta", "decimals": 6, "min_amount": "0.01", "price_usd": "1.00" }
+  ],
+  "quote_currency": "USD"
+}`
+  }
 ];
 
 const CREATE_INVOICE_TABS: SnippetTab[] = [
@@ -720,6 +743,33 @@ Authorization: Bearer pk_live_...:sk_live_...`
               </section>
             )}
 
+            {/* Currencies API (API Key Required) */}
+            {show('currencies') && (
+              <section id="currencies" className="scroll-mt-20 space-y-4">
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-xl">Currencies API (API Key Required)</CardTitle>
+                    <CardDescription>
+                      Fetch enabled coins (<code className="font-mono">BTC</code>,{' '}
+                      <code className="font-mono">SOL</code>,{' '}
+                      <code className="font-mono">USDC_SOL</code>) and live USD prices using your API key.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-4 text-xs">
+                    <p className="text-[var(--fg-muted)] leading-relaxed">
+                      <code className="font-mono text-[var(--fg)]">GET /v1/currencies</code> requires{' '}
+                      <code className="font-mono text-[var(--fg)]">X-API-Key</code> and{' '}
+                      <code className="font-mono text-[var(--fg)]">X-API-Secret</code> (any active merchant API key).
+                      Pass the returned <code className="font-mono text-[var(--fg)]">code</code> directly to{' '}
+                      <code className="font-mono text-[var(--fg)]">POST /v1/invoices</code>.
+                      Append <code className="font-mono text-[var(--fg)]">?all=true</code> to inspect all platform coins.
+                    </p>
+                    <MultiLangCodeBlock title="GET /v1/currencies" tabs={CURRENCIES_TABS} />
+                  </CardContent>
+                </Card>
+              </section>
+            )}
+
             {/* 5. Create Invoice & White-Label API */}
             {show('invoices') && (
               <section id="invoices" className="scroll-mt-20 space-y-4">
@@ -1242,6 +1292,7 @@ stream.onmessage = (event) => {
                         </thead>
                         <tbody className="divide-y divide-[var(--border)]">
                           {[
+                            ['GET /v1/currencies', 'Any active API key', 'List enabled coins (BTC, SOL, USDC_SOL) with live USD prices and code for white-label invoices.'],
                             ['POST /v1/invoices', 'invoices:create', 'Create a hosted or white-label BTC, SOL, or USDC (SPL) invoice.'],
                             ['GET /v1/invoices', 'invoices:read', 'List recent invoices (optional ?chain=bitcoin|solana and ?status= filter).'],
                             ['GET /v1/invoices/{id}', 'invoices:read', 'Retrieve BTC or Solana invoice state; add ?mode=whitelabel to include qr without invoice_url.'],

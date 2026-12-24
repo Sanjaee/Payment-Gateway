@@ -96,6 +96,7 @@ func (s *Server) Router() http.Handler {
 	r.Get("/api/v1/rates", s.handleGetRates)
 	r.Get("/api/v1/rates/live", s.handleGetLiveRates)
 	r.Get("/api/v1/rates/stream", s.handleRatesSSE)
+	r.Get("/api/v1/currencies", s.handlePublicListCurrencies)
 
 	// Google OAuth & Non-Custodial Wallet Auth Endpoints
 	r.Group(func(ogr chi.Router) {

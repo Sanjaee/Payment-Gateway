@@ -53,18 +53,32 @@ Authorization: Bearer pk_test_...:sk_test_...`
     body: 'Configure trusted server IPs or CIDR ranges in IP Allowlist. Forwarded proxy headers (X-Forwarded-For, X-Real-IP) are trusted only from configured reverse proxies. When Live allowlist entries exist, unmatched or disabled entries fail closed with HTTP 403 and log an api.ip_rejected audit record.'
   },
   {
+    id: 'currencies',
+    title: 'List Currencies (Code & Price)',
+    summary: 'GET /api/v1/currencies (public catalog) & GET /v1/currencies (merchant-enabled coins with live USD prices).',
+    body: 'Fetch all supported coins (BTC, SOL, USDC_SOL) along with each coin code, currency symbol, chain, network, decimals, minimum amount, live USD price, and ready-to-use whitelabel_request payload. Pass the returned "code" directly to POST /v1/invoices.',
+    codeLabel: 'GET /api/v1/currencies Response',
+    code: `{
+  "currencies": [
+    { "code": "BTC", "currency": "BTC", "chain": "bitcoin", "network": "mainnet", "decimals": 8, "min_amount": "0.00000546", "price_usd": "46400.00" },
+    { "code": "SOL", "currency": "SOL", "chain": "solana", "network": "mainnet-beta", "decimals": 9, "min_amount": "0.000100000", "price_usd": "59.35" },
+    { "code": "USDC_SOL", "currency": "USDC", "chain": "solana", "network": "mainnet-beta", "decimals": 6, "min_amount": "0.01", "price_usd": "1.00" }
+  ],
+  "quote_currency": "USD"
+}`
+  },
+  {
     id: 'create-invoice',
     title: 'Create Invoice / White-Label API',
-    summary: 'POST /v1/invoices — supports chain "bitcoin" (BTC) or "solana" (SOL / USDC SPL) in invoice or whitelabel mode.',
-    body: 'Pass chain ("bitcoin" default or "solana") and asset ("BTC", "SOL", or "USDC"). In default mode ("invoice"), the response returns invoice_url ("/checkout/{id}") without a qr field. In White-Label mode (mode: "whitelabel" or white_label: true), it omits invoice_url and returns pure JSON with a BIP21 (bitcoin:) or Solana Pay (solana:) qr URI.',
-    codeLabel: 'Request Examples (BTC / SOL / USDC)',
+    summary: 'POST /v1/invoices — pass "code" ("BTC", "SOL", or "USDC_SOL") in invoice or whitelabel mode.',
+    body: 'Pass the currency "code" from /v1/currencies ("BTC", "SOL", or "USDC_SOL"). In default mode ("invoice"), the response returns invoice_url ("/checkout/{id}"). In White-Label mode (mode: "whitelabel" or white_label: true), it omits invoice_url and returns pure JSON with code, currency, live USD quote (quote_currency, usd_rate, usd_amount), and a BIP21 (bitcoin:) or Solana Pay (solana:) qr URI.',
+    codeLabel: 'Request Examples (by code)',
     code: `POST https://zacrypt.com/v1/invoices
 Idempotency-Key: order-10001-create
 
 // 1. Bitcoin Hosted Invoice
 {
-  "chain": "bitcoin",
-  "asset": "BTC",
+  "code": "BTC",
   "external_id": "ORDER-10001",
   "amount": "0.001",
   "mode": "invoice",
@@ -73,21 +87,20 @@ Idempotency-Key: order-10001-create
 
 // 2. Solana Native SOL (White-Label JSON + Solana Pay QR)
 {
-  "chain": "solana",
-  "asset": "SOL",
+  "code": "SOL",
   "external_id": "ORDER-10002",
   "amount": "0.5",
   "mode": "whitelabel",
   "white_label": true
 }
 
-// 3. USDC SPL on Solana (Hosted Invoice)
+// 3. USDC SPL on Solana (White-Label)
 {
-  "chain": "solana",
-  "asset": "USDC",
+  "code": "USDC_SOL",
   "external_id": "ORDER-10003",
   "amount": "25.00",
-  "mode": "invoice",
+  "mode": "whitelabel",
+  "white_label": true,
   "description": "Pro Subscription"
 }`
   },

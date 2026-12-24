@@ -39,12 +39,219 @@ func (s *Server) attachUSDQuote(resp map[string]any, asset string, amount float6
 	if rate <= 0 {
 		return
 	}
-	resp["currency"] = "USD"
+	resp["quote_currency"] = "USD"
 	resp["usd_rate"] = rate
 	resp["usd_amount"] = fmt.Sprintf("%.2f", amount*rate)
 	if src != "" {
 		resp["usd_source"] = src
 	}
+}
+
+func resolveInvoiceTarget(code, chain, asset, currency string) (resolvedChain, resolvedAsset, resolvedCode string, err error) {
+	norm := func(v string) string {
+		return strings.ToUpper(strings.TrimSpace(v))
+	}
+	c := norm(code)
+	ch := strings.ToLower(strings.TrimSpace(chain))
+	a := norm(asset)
+	cur := norm(currency)
+
+	if c != "" {
+		switch c {
+		case "BTC", "BTC_MAINNET", "BTC_SIGNET", "BTC_REGTEST", "BITCOIN":
+			return "bitcoin", "BTC", "BTC", nil
+		case "SOL", "SOL_MAINNET", "SOL_DEVNET", "SOLANA":
+			return "solana", "SOL", "SOL", nil
+		case "USDC", "USDC_SOL", "USDC_SPL":
+			return "solana", "USDC", "USDC_SOL", nil
+		default:
+			return "", "", "", fmt.Errorf("unsupported currency code %q (supported: BTC, SOL, USDC_SOL)", code)
+		}
+	}
+
+	if ch != "" && ch != "bitcoin" && ch != "solana" {
+		return "", "", "", errors.New("chain must be bitcoin or solana")
+	}
+
+	candidate := a
+	if candidate == "" {
+		candidate = cur
+	}
+	if ch == "solana" {
+		switch candidate {
+		case "", "SOL", "SOL_MAINNET", "SOL_DEVNET":
+			return "solana", "SOL", "SOL", nil
+		case "USDC", "USDC_SOL", "USDC_SPL":
+			return "solana", "USDC", "USDC_SOL", nil
+		default:
+			return "", "", "", fmt.Errorf("unsupported Solana asset %q (supported: SOL, USDC)", candidate)
+		}
+	}
+
+	switch candidate {
+	case "", "BTC", "BTC_MAINNET", "BTC_SIGNET", "BTC_REGTEST", "BITCOIN":
+		return "bitcoin", "BTC", "BTC", nil
+	case "SOL", "SOL_MAINNET", "SOL_DEVNET", "SOLANA":
+		return "solana", "SOL", "SOL", nil
+	case "USDC", "USDC_SOL", "USDC_SPL":
+		return "solana", "USDC", "USDC_SOL", nil
+	default:
+		return "bitcoin", candidate, candidate, nil
+	}
+}
+
+func usdcMintForNetwork(solNetwork string) string {
+	if strings.EqualFold(strings.TrimSpace(solNetwork), "mainnet-beta") {
+		return "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+	}
+	return "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU"
+}
+
+func (s *Server) buildCurrencyCatalog(solanaEnabled bool, onlyEnabled bool) map[string]any {
+	var (
+		btcUSD, btcChg float64
+		btcSrc         string
+		solUSD, solChg float64
+		solSrc         string
+		activeSource   string
+		connected      bool
+		updatedAt      = time.Now().UTC()
+	)
+	if s.priceFeed != nil {
+		snap := s.priceFeed.Snapshot()
+		activeSource = snap.ActiveSource
+		connected = snap.Connected
+		if !snap.UpdatedAt.IsZero() {
+			updatedAt = snap.UpdatedAt
+		}
+		if ap, ok := snap.Assets["BTC"]; ok && ap.USD > 0 {
+			btcUSD = ap.USD
+			btcChg = ap.Change24hPct
+			btcSrc = ap.Source
+		}
+		if ap, ok := snap.Assets["SOL"]; ok && ap.USD > 0 {
+			solUSD = ap.USD
+			solChg = ap.Change24hPct
+			solSrc = ap.Source
+		}
+	}
+
+	btcEntry := map[string]any{
+		"code":                  "BTC",
+		"currency":              "BTC",
+		"cid":                   "BTC",
+		"symbol":                "BTC",
+		"name":                  "Bitcoin",
+		"chain":                 "bitcoin",
+		"network":               s.cfg.Network,
+		"asset":                 "BTC",
+		"decimals":              8,
+		"min_amount":            "0.00000546",
+		"change_24h_pct":        btcChg,
+		"price_source":          btcSrc,
+		"white_label_supported": true,
+		"enabled":               true,
+		"icon":                  "",
+		"whitelabel_request": map[string]any{
+			"endpoint": "/v1/invoices",
+			"method":   "POST",
+			"code":     "BTC",
+			"currency": "BTC",
+			"chain":    "bitcoin",
+			"asset":    "BTC",
+			"mode":     "whitelabel",
+		},
+	}
+	if btcUSD > 0 {
+		btcEntry["price_usd"] = fmt.Sprintf("%.2f", btcUSD)
+		btcEntry["price_usd_numeric"] = btcUSD
+	}
+
+	solEntry := map[string]any{
+		"code":                  "SOL",
+		"currency":              "SOL",
+		"cid":                   "SOL",
+		"symbol":                "SOL",
+		"name":                  "Solana",
+		"chain":                 "solana",
+		"network":               s.cfg.SolNetwork,
+		"asset":                 "SOL",
+		"decimals":              9,
+		"min_amount":            "0.000100000",
+		"change_24h_pct":        solChg,
+		"price_source":          solSrc,
+		"white_label_supported": true,
+		"enabled":               solanaEnabled,
+		"icon":                  "",
+		"whitelabel_request": map[string]any{
+			"endpoint": "/v1/invoices",
+			"method":   "POST",
+			"code":     "SOL",
+			"currency": "SOL",
+			"chain":    "solana",
+			"asset":    "SOL",
+			"mode":     "whitelabel",
+		},
+	}
+	if solUSD > 0 {
+		solEntry["price_usd"] = fmt.Sprintf("%.2f", solUSD)
+		solEntry["price_usd_numeric"] = solUSD
+	}
+
+	usdcEntry := map[string]any{
+		"code":                  "USDC_SOL",
+		"currency":              "USDC",
+		"cid":                   "USDC",
+		"symbol":                "USDC",
+		"name":                  "USD Coin (Solana SPL)",
+		"chain":                 "solana",
+		"network":               s.cfg.SolNetwork,
+		"asset":                 "USDC",
+		"decimals":              6,
+		"min_amount":            "0.01",
+		"token_mint":            usdcMintForNetwork(s.cfg.SolNetwork),
+		"price_usd":             "1.00",
+		"price_usd_numeric":     1.0,
+		"change_24h_pct":        0.0,
+		"price_source":          "peg",
+		"white_label_supported": true,
+		"enabled":               solanaEnabled,
+		"icon":                  "",
+		"whitelabel_request": map[string]any{
+			"endpoint": "/v1/invoices",
+			"method":   "POST",
+			"code":     "USDC_SOL",
+			"currency": "USDC",
+			"chain":    "solana",
+			"asset":    "USDC",
+			"mode":     "whitelabel",
+		},
+	}
+
+	all := []map[string]any{btcEntry, solEntry, usdcEntry}
+	currencies := make([]map[string]any, 0, len(all))
+	for _, entry := range all {
+		if onlyEnabled {
+			if en, _ := entry["enabled"].(bool); !en {
+				continue
+			}
+		}
+		currencies = append(currencies, entry)
+	}
+
+	return map[string]any{
+		"currencies":          currencies,
+		"count":               len(currencies),
+		"quote_currency":      "USD",
+		"live_feed_connected": connected,
+		"active_price_source": activeSource,
+		"updated_at":          updatedAt.UTC().Format(time.RFC3339),
+	}
+}
+
+func (s *Server) handlePublicListCurrencies(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, s.buildCurrencyCatalog(true, false))
 }
 
 func structToMap(v any) (map[string]any, error) {
@@ -61,70 +268,11 @@ func structToMap(v any) (map[string]any, error) {
 
 func (s *Server) handleGatewayListCurrencies(w http.ResponseWriter, r *http.Request) {
 	apiKey, _ := apiKeyFromContext(r.Context())
-	var (
-		btcUSD    float64
-		solUSD    float64
-		updatedAt = time.Now().UTC()
-	)
-	if s.priceFeed != nil {
-		snap := s.priceFeed.Snapshot()
-		if !snap.UpdatedAt.IsZero() {
-			updatedAt = snap.UpdatedAt
-		}
-		if ap, ok := snap.Assets["BTC"]; ok && ap.USD > 0 {
-			btcUSD = ap.USD
-		}
-		if ap, ok := snap.Assets["SOL"]; ok && ap.USD > 0 {
-			solUSD = ap.USD
-		}
-	}
-
-	btcEntry := map[string]any{
-		"cid":      "BTC",
-		"currency": "BTC",
-		"chain":    "bitcoin",
-		"network":  s.cfg.Network,
-		"name":     "Bitcoin",
-		"decimals": 8,
-		"icon":     "",
-	}
-	if btcUSD > 0 {
-		btcEntry["price_usd"] = fmt.Sprintf("%.2f", btcUSD)
-	}
-	currencies := []map[string]any{btcEntry}
-
 	solWallets, err := s.repo.ListSolanaWallets(r.Context(), apiKey.UserID, s.cfg.SolNetwork)
-	if err == nil && len(solWallets) > 0 {
-		solEntry := map[string]any{
-			"cid":      "SOL",
-			"currency": "SOL",
-			"chain":    "solana",
-			"network":  s.cfg.SolNetwork,
-			"name":     "Solana",
-			"decimals": 9,
-			"icon":     "",
-		}
-		if solUSD > 0 {
-			solEntry["price_usd"] = fmt.Sprintf("%.2f", solUSD)
-		}
-		usdcEntry := map[string]any{
-			"cid":       "USDC",
-			"currency":  "USDC",
-			"chain":     "solana",
-			"network":   s.cfg.SolNetwork,
-			"name":      "USD Coin (Solana)",
-			"decimals":  6,
-			"price_usd": "1.00",
-			"icon":      "",
-		}
-		currencies = append(currencies, solEntry, usdcEntry)
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"currencies":     currencies,
-		"quote_currency": "USD",
-		"updated_at":     updatedAt.UTC().Format(time.RFC3339),
-	})
+	hasSol := err == nil && len(solWallets) > 0
+	onlyEnabled := !strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("all")), "true")
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, s.buildCurrencyCatalog(hasSol, onlyEnabled))
 }
 
 func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Request) {
@@ -156,6 +304,7 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 	var req struct {
 		ExternalID  string          `json:"external_id"`
 		OrderID     string          `json:"order_id"`
+		Code        string          `json:"code"`
 		Chain       string          `json:"chain"`
 		Network     string          `json:"network"`
 		Asset       string          `json:"asset"`
@@ -176,9 +325,9 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 	if strings.TrimSpace(req.ExternalID) == "" && strings.TrimSpace(req.OrderID) != "" {
 		req.ExternalID = strings.TrimSpace(req.OrderID)
 	}
-	chainCode := strings.ToLower(strings.TrimSpace(req.Chain))
-	if chainCode != "" && chainCode != "bitcoin" && chainCode != "solana" {
-		writeError(w, http.StatusBadRequest, "invalid_chain", "chain must be bitcoin or solana")
+	chainCode, resolvedAsset, resolvedCode, targetErr := resolveInvoiceTarget(req.Code, req.Chain, req.Asset, req.Currency)
+	if targetErr != nil {
+		writeError(w, http.StatusBadRequest, "invalid_currency_code", targetErr.Error())
 		return
 	}
 	amtStr := strings.Trim(strings.TrimSpace(string(req.Amount)), `"`)
@@ -198,16 +347,12 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 		} else {
 			mode = "invoice"
 		}
-		asset := req.Asset
-		if asset == "" {
-			asset = req.Currency
-		}
 		solRec, status, errCode, errMsg := s.handleCreateSolanaInvoiceCore(r, repository.CreateMultiChainInvoiceInput{
 			MerchantID:      apiKey.MerchantID,
 			UserID:          apiKey.UserID,
 			ExternalID:      req.ExternalID,
 			Network:         req.Network,
-			Asset:           asset,
+			Asset:           resolvedAsset,
 			ExpectedDisplay: amtStr,
 			Description:     req.Description,
 			SuccessURL:      req.SuccessURL,
@@ -222,6 +367,8 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 			"id":                solRec.PublicID,
 			"external_id":       solRec.ExternalID,
 			"mode":              mode,
+			"code":              resolvedCode,
+			"currency":          solRec.Asset,
 			"chain":             solRec.Chain,
 			"network":           solRec.Network,
 			"asset":             solRec.Asset,
@@ -269,7 +416,7 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 		UserID:      apiKey.UserID,
 		ExternalID:  req.ExternalID,
 		Amount:      amtStr,
-		Currency:    req.Currency,
+		Currency:    resolvedAsset,
 		Description: req.Description,
 		ScriptType:  req.ScriptType,
 		SuccessURL:  req.SuccessURL,
@@ -289,6 +436,8 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 		"id":             rec.PublicID,
 		"external_id":    rec.ExternalID,
 		"mode":           mode,
+		"code":           resolvedCode,
+		"currency":       "BTC",
 		"chain":          "bitcoin",
 		"asset":          "BTC",
 		"status":         rec.Status,
@@ -361,6 +510,8 @@ func (s *Server) handleGatewayGetInvoice(w http.ResponseWriter, r *http.Request)
 			rec.QR = ""
 		}
 		if payload, mErr := structToMap(rec); mErr == nil {
+			payload["code"] = "BTC"
+			payload["currency"] = "BTC"
 			payload["chain"] = "bitcoin"
 			payload["asset"] = "BTC"
 			s.attachUSDQuote(payload, "BTC", float64(rec.RequiredSats)/1e8)
@@ -381,6 +532,12 @@ func (s *Server) handleGatewayGetInvoice(w http.ResponseWriter, r *http.Request)
 		mcRec.InvoiceURL = strings.TrimRight(s.cfg.PublicBaseURL, "/") + "/checkout/" + mcRec.PublicID
 	}
 	if payload, mErr := structToMap(mcRec); mErr == nil {
+		code := mcRec.Asset
+		if strings.EqualFold(mcRec.Asset, "USDC") {
+			code = "USDC_SOL"
+		}
+		payload["code"] = code
+		payload["currency"] = mcRec.Asset
 		if amtFloat, pErr := strconv.ParseFloat(mcRec.ExpectedAmountDisplay, 64); pErr == nil && amtFloat > 0 {
 			s.attachUSDQuote(payload, mcRec.Asset, amtFloat)
 		}

@@ -249,11 +249,6 @@ func (s *Server) buildCurrencyCatalog(solanaEnabled bool, onlyEnabled bool) map[
 	}
 }
 
-func (s *Server) handlePublicListCurrencies(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, s.buildCurrencyCatalog(true, false))
-}
-
 func structToMap(v any) (map[string]any, error) {
 	raw, err := json.Marshal(v)
 	if err != nil {

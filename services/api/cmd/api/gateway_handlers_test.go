@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"btc-gateway/api/internal/config"
@@ -84,5 +86,30 @@ func TestBuildCurrencyCatalog(t *testing.T) {
 	fList := filtered["currencies"].([]map[string]any)
 	if len(fList) != 1 || fList[0]["code"] != "BTC" {
 		t.Fatalf("expected only BTC when Solana disabled & onlyEnabled=true, got %+v", fList)
+	}
+}
+
+func TestCurrenciesEndpointRequiresAPIKey(t *testing.T) {
+	srv := &Server{
+		cfg: config.Config{
+			Network:       "mainnet",
+			SolNetwork:    "mainnet-beta",
+			AllowedOrigin: "https://zacrypt.com",
+		},
+	}
+	router := srv.Router()
+
+	reqPublic := httptest.NewRequest(http.MethodGet, "/api/v1/currencies", nil)
+	recPublic := httptest.NewRecorder()
+	router.ServeHTTP(recPublic, reqPublic)
+	if recPublic.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for removed public /api/v1/currencies, got %d body=%s", recPublic.Code, recPublic.Body.String())
+	}
+
+	reqNoKey := httptest.NewRequest(http.MethodGet, "/v1/currencies", nil)
+	recNoKey := httptest.NewRecorder()
+	router.ServeHTTP(recNoKey, reqNoKey)
+	if recNoKey.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated /v1/currencies, got %d body=%s", recNoKey.Code, recNoKey.Body.String())
 	}
 }

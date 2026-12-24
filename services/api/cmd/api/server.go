@@ -96,7 +96,6 @@ func (s *Server) Router() http.Handler {
 	r.Get("/api/v1/rates", s.handleGetRates)
 	r.Get("/api/v1/rates/live", s.handleGetLiveRates)
 	r.Get("/api/v1/rates/stream", s.handleRatesSSE)
-	r.Get("/api/v1/currencies", s.handlePublicListCurrencies)
 
 	// Google OAuth & Non-Custodial Wallet Auth Endpoints
 	r.Group(func(ogr chi.Router) {
@@ -207,7 +206,7 @@ func (s *Server) Router() http.Handler {
 
 	// Merchant Gateway Public REST API (/v1/*)
 	r.Route("/v1", func(vr chi.Router) {
-		vr.With(s.requireAPIKey("invoices:read")).Get("/currencies", s.handleGatewayListCurrencies)
+		vr.With(s.requireAPIKey("")).Get("/currencies", s.handleGatewayListCurrencies)
 		vr.With(s.requireAPIKey("invoices:create")).Post("/invoices", s.handleGatewayCreateInvoice)
 		vr.With(s.requireAPIKey("invoices:read")).Get("/invoices", s.handleGatewayListInvoices)
 		vr.With(s.requireAPIKey("invoices:read")).Get("/invoices/{id}", s.handleGatewayGetInvoice)

@@ -55,10 +55,15 @@ Authorization: Bearer pk_test_...:sk_test_...`
   {
     id: 'currencies',
     title: 'List Currencies (Code & Price)',
-    summary: 'GET /api/v1/currencies (public catalog) & GET /v1/currencies (merchant-enabled coins with live USD prices).',
-    body: 'Fetch all supported coins (BTC, SOL, USDC_SOL) along with each coin code, currency symbol, chain, network, decimals, minimum amount, live USD price, and ready-to-use whitelabel_request payload. Pass the returned "code" directly to POST /v1/invoices.',
-    codeLabel: 'GET /api/v1/currencies Response',
-    code: `{
+    summary: 'GET /v1/currencies — merchant-enabled coins with live USD prices (API key required).',
+    body: 'Requires X-API-Key and X-API-Secret headers. Fetch all coins enabled for your merchant account (BTC, SOL, USDC_SOL) along with each coin code, currency symbol, chain, network, decimals, minimum amount, live USD price, and ready-to-use whitelabel_request payload. Pass the returned "code" directly to POST /v1/invoices. Append ?all=true to inspect all platform coins including currencies not yet enabled on your account.',
+    codeLabel: 'GET /v1/currencies',
+    code: `curl -s https://zacrypt.com/v1/currencies \\
+  -H "X-API-Key: $ZACRYPT_PK" \\
+  -H "X-API-Secret: $ZACRYPT_SK"
+
+// Response:
+{
   "currencies": [
     { "code": "BTC", "currency": "BTC", "chain": "bitcoin", "network": "mainnet", "decimals": 8, "min_amount": "0.00000546", "price_usd": "46400.00" },
     { "code": "SOL", "currency": "SOL", "chain": "solana", "network": "mainnet-beta", "decimals": 9, "min_amount": "0.000100000", "price_usd": "59.35" },

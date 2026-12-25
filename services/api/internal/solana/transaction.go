@@ -82,13 +82,14 @@ func (c *Client) GetParsedTransaction(ctx context.Context, sig string, commitmen
 
 // VerifiedSOLTransfer represents a validated on-chain native SOL credit to a recipient.
 type VerifiedSOLTransfer struct {
-	Signature    string
-	Slot         uint64
-	BlockTime    int64
-	Recipient    string
-	Lamports     int64
-	FeeLamports  uint64
-	BalanceDelta int64
+	Signature       string
+	Slot            uint64
+	BlockTime       int64
+	Recipient       string
+	Lamports        int64
+	FeeLamports     uint64
+	BalanceDelta    int64
+	TransferAmounts []int64
 }
 
 // VerifyIncomingSOLTransfer strictly verifies that tx succeeded on-chain (meta.err == nil)
@@ -126,6 +127,7 @@ func VerifyIncomingSOLTransfer(tx *ParsedTransaction, expectedRecipient string) 
 
 	// Cross-check parsed SystemProgram transfer instructions (top-level + inner).
 	var instrLamports int64
+	var transferAmounts []int64
 	all := make([]ParsedInstruction, 0, len(tx.Transaction.Message.Instructions))
 	all = append(all, tx.Transaction.Message.Instructions...)
 	for _, inner := range tx.Meta.InnerInstructions {
@@ -143,7 +145,11 @@ func VerifyIncomingSOLTransfer(tx *ParsedTransaction, expectedRecipient string) 
 			} `json:"info"`
 		}
 		if json.Unmarshal(ix.Parsed, &p) == nil && p.Type == "transfer" && p.Info.Destination == expectedRecipient {
-			instrLamports += int64(p.Info.Lamports)
+			amt := int64(p.Info.Lamports)
+			instrLamports += amt
+			if amt > 0 && amt <= balanceDelta {
+				transferAmounts = append(transferAmounts, amt)
+			}
 		}
 	}
 
@@ -161,13 +167,14 @@ func VerifyIncomingSOLTransfer(tx *ParsedTransaction, expectedRecipient string) 
 		bt = *tx.BlockTime
 	}
 	return &VerifiedSOLTransfer{
-		Signature:    sig,
-		Slot:         tx.Slot,
-		BlockTime:    bt,
-		Recipient:    expectedRecipient,
-		Lamports:     credited,
-		FeeLamports:  tx.Meta.Fee,
-		BalanceDelta: balanceDelta,
+		Signature:       sig,
+		Slot:            tx.Slot,
+		BlockTime:       bt,
+		Recipient:       expectedRecipient,
+		Lamports:        credited,
+		FeeLamports:     tx.Meta.Fee,
+		BalanceDelta:    balanceDelta,
+		TransferAmounts: transferAmounts,
 	}, nil
 }
 
@@ -353,6 +360,19 @@ func ExtractWalletTransfers(tx *ParsedTransaction, walletAddr, usdcMint string, 
 	}
 
 	return out
+}
+
+// TransactionHasAccountKey reports whether pubkey appears in the transaction's accountKeys.
+func TransactionHasAccountKey(tx *ParsedTransaction, pubkey string) bool {
+	if tx == nil || pubkey == "" {
+		return false
+	}
+	for _, ak := range tx.Transaction.Message.AccountKeys {
+		if ak.Pubkey == pubkey {
+			return true
+		}
+	}
+	return false
 }
 
 // ParseUintAmount safely parses a base-10 integer string returned by Solana SPL APIs.

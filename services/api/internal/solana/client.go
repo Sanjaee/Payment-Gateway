@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -112,6 +113,17 @@ func DecodeBase58(s string) ([]byte, error) {
 	out := make([]byte, leadingZeros+len(decoded))
 	copy(out[leadingZeros:], decoded)
 	return out, nil
+}
+
+// GenerateReferencePubkey generates a random 32-byte Base58 Solana Pay reference
+// public key used to cryptographically bind a payment transaction to a specific invoice.
+// The ephemeral private key is immediately discarded.
+func GenerateReferencePubkey() (string, error) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return "", err
+	}
+	return EncodeBase58(pub), nil
 }
 
 // EncodeBase58 encodes bytes using the Bitcoin/Solana Base58 alphabet.

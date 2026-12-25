@@ -5,6 +5,16 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+// Strips letters, currency labels (e.g. "0.404596213 SOL" -> "0.404596213"), and extra dots.
+export function sanitizeDecimalInput(raw: string, maxDecimals = 9): string {
+  const normalized = raw.replace(/,/g, '.').replace(/[^0-9.]/g, '');
+  const dotIdx = normalized.indexOf('.');
+  if (dotIdx === -1) return normalized;
+  const intPart = normalized.slice(0, dotIdx);
+  const fracPart = normalized.slice(dotIdx + 1).replace(/\./g, '').slice(0, maxDecimals);
+  return `${intPart}.${fracPart}`;
+}
+
 export function formatSats(sats: number | bigint | undefined | null): string {
   const n = typeof sats === 'bigint' ? Number(sats) : (sats ?? 0);
   return new Intl.NumberFormat('en-US').format(Math.trunc(n));

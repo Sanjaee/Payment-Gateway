@@ -45,6 +45,9 @@ type PaymentInvoiceRecord struct {
 	ReceivedAmountUnits   int64          `json:"received_amount_units"`
 	ExpectedAmountDisplay string         `json:"expected_amount"`
 	ReceivingAddress      string         `json:"receiving_address"`
+	ReferencePubkey       string         `json:"reference_pubkey,omitempty"`
+	BaselineSlot          uint64         `json:"baseline_slot,omitempty"`
+	BaselineSignature     string         `json:"baseline_signature,omitempty"`
 	TxID                  string         `json:"tx_id,omitempty"`
 	Status                string         `json:"status"`
 	SettlementPolicy      string         `json:"settlement_policy"`
@@ -325,11 +328,13 @@ func (r *Repository) ListActiveMultiChainInvoices(ctx context.Context, chain, ne
 	}
 	rows, err := r.pool.Query(ctx, `
 		SELECT id, public_id, merchant_id, external_id, chain_code, network_code, asset, token_mint, decimals,
-		       expected_amount_units, received_amount_units, expected_amount_display, receiving_address, tx_id,
+		       expected_amount_units, received_amount_units, expected_amount_display, receiving_address,
+		       reference_pubkey, baseline_slot, baseline_signature, tx_id,
 		       status, settlement_policy, description, expires_at, confirmed_at, settled_at, created_at
 		FROM payment_invoices
 		WHERE chain_code = $1 AND network_code = $2
 		  AND status IN ('waiting_for_payment', 'payment_detected', 'pending_confirmation', 'underpaid')
+		  AND (status NOT IN ('created', 'waiting_for_payment') OR expires_at >= NOW())
 		ORDER BY created_at ASC
 		LIMIT $3
 	`, chain, network, limit)
@@ -343,7 +348,8 @@ func (r *Repository) ListActiveMultiChainInvoices(ctx context.Context, chain, ne
 		if err := rows.Scan(
 			&rec.ID, &rec.PublicID, &rec.MerchantID, &rec.ExternalID, &rec.Chain, &rec.Network, &rec.Asset,
 			&rec.TokenMint, &rec.Decimals, &rec.ExpectedAmountUnits, &rec.ReceivedAmountUnits,
-			&rec.ExpectedAmountDisplay, &rec.ReceivingAddress, &rec.TxID, &rec.Status, &rec.SettlementPolicy,
+			&rec.ExpectedAmountDisplay, &rec.ReceivingAddress,
+			&rec.ReferencePubkey, &rec.BaselineSlot, &rec.BaselineSignature, &rec.TxID, &rec.Status, &rec.SettlementPolicy,
 			&rec.Description, &rec.ExpiresAt, &rec.ConfirmedAt, &rec.SettledAt, &rec.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -353,13 +359,44 @@ func (r *Repository) ListActiveMultiChainInvoices(ctx context.Context, chain, ne
 	return out, rows.Err()
 }
 
+func (r *Repository) ExpireStaleMultiChainInvoices(ctx context.Context, chain, network string) (int64, error) {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE payment_invoices
+		SET status = 'expired', updated_at = NOW()
+		WHERE chain_code = $1 AND network_code = $2
+		  AND status IN ('created', 'waiting_for_payment')
+		  AND expires_at < NOW()
+	`, chain, network)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+func (r *Repository) IsChainTxClaimedByOtherInvoice(ctx context.Context, chain, network, txID string, invoiceID uuid.UUID) (bool, error) {
+	var claimedBy uuid.UUID
+	err := r.pool.QueryRow(ctx, `
+		SELECT invoice_id
+		FROM payment_invoice_tx_claims
+		WHERE chain_code = $1 AND network_code = $2 AND tx_id = $3
+	`, chain, network, txID).Scan(&claimedBy)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return claimedBy != invoiceID, nil
+}
+
 func (r *Repository) ListMerchantMultiChainInvoices(ctx context.Context, merchantID uuid.UUID, chain string, limit int) ([]PaymentInvoiceRecord, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
 	query := `
 		SELECT id, public_id, merchant_id, external_id, chain_code, network_code, asset, token_mint, decimals,
-		       expected_amount_units, received_amount_units, expected_amount_display, receiving_address, tx_id,
+		       expected_amount_units, received_amount_units, expected_amount_display, receiving_address,
+		       reference_pubkey, baseline_slot, baseline_signature, tx_id,
 		       status, settlement_policy, description, expires_at, confirmed_at, settled_at, created_at
 		FROM payment_invoices
 		WHERE merchant_id = $1`
@@ -382,7 +419,8 @@ func (r *Repository) ListMerchantMultiChainInvoices(ctx context.Context, merchan
 		if err := rows.Scan(
 			&rec.ID, &rec.PublicID, &rec.MerchantID, &rec.ExternalID, &rec.Chain, &rec.Network, &rec.Asset,
 			&rec.TokenMint, &rec.Decimals, &rec.ExpectedAmountUnits, &rec.ReceivedAmountUnits,
-			&rec.ExpectedAmountDisplay, &rec.ReceivingAddress, &rec.TxID, &rec.Status, &rec.SettlementPolicy,
+			&rec.ExpectedAmountDisplay, &rec.ReceivingAddress,
+			&rec.ReferencePubkey, &rec.BaselineSlot, &rec.BaselineSignature, &rec.TxID, &rec.Status, &rec.SettlementPolicy,
 			&rec.Description, &rec.ExpiresAt, &rec.ConfirmedAt, &rec.SettledAt, &rec.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -393,23 +431,46 @@ func (r *Repository) ListMerchantMultiChainInvoices(ctx context.Context, merchan
 }
 
 type CreateMultiChainInvoiceInput struct {
-	MerchantID       uuid.UUID
-	UserID           uuid.UUID
-	ExternalID       string
-	Chain            string
-	Network          string
-	Asset            string
-	TokenMint        string
-	Decimals         int
-	ExpectedUnits    int64
-	ExpectedDisplay  string
-	ReceivingAddress string
-	SettlementPolicy string
-	Description      string
-	SuccessURL       string
-	CancelURL        string
-	Metadata         map[string]any
-	ExpiresAt        time.Time
+	MerchantID        uuid.UUID
+	UserID            uuid.UUID
+	ExternalID        string
+	Chain             string
+	Network           string
+	Asset             string
+	TokenMint         string
+	Decimals          int
+	ExpectedUnits     int64
+	ExpectedDisplay   string
+	ReceivingAddress  string
+	ReferencePubkey   string
+	BaselineSlot      uint64
+	BaselineSignature string
+	SettlementPolicy  string
+	Description       string
+	SuccessURL        string
+	CancelURL         string
+	Metadata          map[string]any
+	ExpiresAt         time.Time
+}
+
+func formatDecimalUnits(units int64, decimals int) string {
+	if decimals <= 0 {
+		return fmt.Sprintf("%d", units)
+	}
+	neg := units < 0
+	if neg {
+		units = -units
+	}
+	scale := int64(1)
+	for i := 0; i < decimals; i++ {
+		scale *= 10
+	}
+	whole := units / scale
+	frac := units % scale
+	if neg {
+		return fmt.Sprintf("-%d.%0*d", whole, decimals, frac)
+	}
+	return fmt.Sprintf("%d.%0*d", whole, decimals, frac)
 }
 
 func (r *Repository) CreateMultiChainInvoice(ctx context.Context, in CreateMultiChainInvoiceInput) (PaymentInvoiceRecord, error) {
@@ -431,26 +492,80 @@ func (r *Repository) CreateMultiChainInvoice(ctx context.Context, in CreateMulti
 	if in.SettlementPolicy == "" {
 		in.SettlementPolicy = "confirmed"
 	}
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return PaymentInvoiceRecord{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Serialize concurrent invoice creation on the same (receiving_address, asset)
+	// so manual copy-paste fallback amounts remain unique across active invoices.
+	lockKey := in.Chain + ":" + in.Network + ":" + in.ReceivingAddress + ":" + in.Asset
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, lockKey); err != nil {
+		return PaymentInvoiceRecord{}, err
+	}
+
+	rows, err := tx.Query(ctx, `
+		SELECT expected_amount_units
+		FROM payment_invoices
+		WHERE chain_code = $1 AND network_code = $2
+		  AND receiving_address = $3 AND asset = $4
+		  AND status IN ('created', 'waiting_for_payment', 'payment_detected', 'pending_confirmation', 'underpaid')
+		  AND expires_at > NOW()
+	`, in.Chain, in.Network, in.ReceivingAddress, in.Asset)
+	if err != nil {
+		return PaymentInvoiceRecord{}, err
+	}
+	taken := make(map[int64]struct{})
+	for rows.Next() {
+		var u int64
+		if sErr := rows.Scan(&u); sErr == nil {
+			taken[u] = struct{}{}
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return PaymentInvoiceRecord{}, err
+	}
+	if _, exists := taken[in.ExpectedUnits]; exists {
+		for bump := int64(1); bump <= 1000; bump++ {
+			cand := in.ExpectedUnits + bump
+			if _, ok := taken[cand]; !ok {
+				in.ExpectedUnits = cand
+				in.ExpectedDisplay = formatDecimalUnits(cand, in.Decimals)
+				break
+			}
+		}
+	}
+
 	var rec PaymentInvoiceRecord
-	err := r.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO payment_invoices (
 			public_id, merchant_id, user_id, external_id, chain_code, network_code, asset, token_mint, decimals,
-			expected_amount_units, expected_amount_display, receiving_address, status, settlement_policy,
+			expected_amount_units, expected_amount_display, receiving_address,
+			reference_pubkey, baseline_slot, baseline_signature, status, settlement_policy,
 			description, success_url, cancel_url, metadata, expires_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'waiting_for_payment',$13,$14,$15,$16,$17,$18)
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'waiting_for_payment',$16,$17,$18,$19,$20,$21)
 		RETURNING id, public_id, merchant_id, external_id, chain_code, network_code, asset, token_mint, decimals,
-		          expected_amount_units, received_amount_units, expected_amount_display, receiving_address, tx_id,
+		          expected_amount_units, received_amount_units, expected_amount_display, receiving_address,
+		          reference_pubkey, baseline_slot, baseline_signature, tx_id,
 		          status, settlement_policy, description, expires_at, confirmed_at, settled_at, created_at
 	`, pubID, in.MerchantID, in.UserID, in.ExternalID, in.Chain, in.Network, in.Asset, in.TokenMint, in.Decimals,
-		in.ExpectedUnits, in.ExpectedDisplay, in.ReceivingAddress, in.SettlementPolicy,
+		in.ExpectedUnits, in.ExpectedDisplay, in.ReceivingAddress,
+		in.ReferencePubkey, int64(in.BaselineSlot), in.BaselineSignature, in.SettlementPolicy,
 		in.Description, in.SuccessURL, in.CancelURL, metaJSON, in.ExpiresAt,
 	).Scan(
 		&rec.ID, &rec.PublicID, &rec.MerchantID, &rec.ExternalID, &rec.Chain, &rec.Network, &rec.Asset,
 		&rec.TokenMint, &rec.Decimals, &rec.ExpectedAmountUnits, &rec.ReceivedAmountUnits,
-		&rec.ExpectedAmountDisplay, &rec.ReceivingAddress, &rec.TxID, &rec.Status, &rec.SettlementPolicy,
+		&rec.ExpectedAmountDisplay, &rec.ReceivingAddress,
+		&rec.ReferencePubkey, &rec.BaselineSlot, &rec.BaselineSignature, &rec.TxID, &rec.Status, &rec.SettlementPolicy,
 		&rec.Description, &rec.ExpiresAt, &rec.ConfirmedAt, &rec.SettledAt, &rec.CreatedAt,
 	)
 	if err != nil {
+		return PaymentInvoiceRecord{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return PaymentInvoiceRecord{}, err
 	}
 	return rec, nil
@@ -472,6 +587,39 @@ func (r *Repository) RecordChainPaymentAtomic(
 		return false, "", err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Lock the target invoice row and verify it is not already terminally settled with a different tx.
+	var currentStatus, currentTxID string
+	if err := tx.QueryRow(ctx, `
+		SELECT status, tx_id FROM payment_invoices WHERE id = $1 FOR UPDATE
+	`, inv.ID).Scan(&currentStatus, &currentTxID); err != nil {
+		return false, "", err
+	}
+	switch currentStatus {
+	case "settled", "overpaid", "expired", "cancelled", "failed":
+		if currentTxID != txID {
+			return false, currentStatus, nil
+		}
+	}
+
+	// Hard DB-level exclusive claim: one on-chain tx signature can NEVER credit more than one invoice.
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO payment_invoice_tx_claims (chain_code, network_code, tx_id, invoice_id)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (chain_code, network_code, tx_id) DO NOTHING
+	`, inv.Chain, inv.Network, txID, inv.ID); err != nil {
+		return false, "", err
+	}
+	var claimedInvoiceID uuid.UUID
+	if err := tx.QueryRow(ctx, `
+		SELECT invoice_id FROM payment_invoice_tx_claims
+		WHERE chain_code = $1 AND network_code = $2 AND tx_id = $3
+	`, inv.Chain, inv.Network, txID).Scan(&claimedInvoiceID); err != nil {
+		return false, "", err
+	}
+	if claimedInvoiceID != inv.ID {
+		return false, currentStatus, nil
+	}
 
 	idemKey := fmt.Sprintf("%s:%s:%s:%s:%s", inv.Chain, inv.Network, inv.PublicID, txID, commitment)
 	tag, err := tx.Exec(ctx, `
@@ -586,8 +734,9 @@ func (r *Repository) ListMerchantTokenBalances(ctx context.Context, merchantID u
 	return out, rows.Err()
 }
 
-// BuildSolanaPayURI constructs a standard Solana Pay URI for native SOL or SPL tokens (e.g. USDC).
-func BuildSolanaPayURI(address, asset, amountDisplay, tokenMint string) string {
+// BuildSolanaPayURI constructs a standard Solana Pay URI for native SOL or SPL tokens (e.g. USDC),
+// optionally including a unique reference public key for deterministic invoice attribution.
+func BuildSolanaPayURI(address, asset, amountDisplay, tokenMint string, reference ...string) string {
 	addr := strings.TrimSpace(address)
 	if addr == "" {
 		return ""
@@ -598,6 +747,9 @@ func BuildSolanaPayURI(address, asset, amountDisplay, tokenMint string) string {
 	}
 	if strings.EqualFold(strings.TrimSpace(asset), "USDC") && strings.TrimSpace(tokenMint) != "" {
 		q.Set("spl-token", strings.TrimSpace(tokenMint))
+	}
+	if len(reference) > 0 && strings.TrimSpace(reference[0]) != "" {
+		q.Set("reference", strings.TrimSpace(reference[0]))
 	}
 	if encoded := q.Encode(); encoded != "" {
 		return "solana:" + addr + "?" + encoded
@@ -615,7 +767,8 @@ type MultiChainCheckoutView struct {
 func (r *Repository) GetMultiChainInvoiceByPublicID(ctx context.Context, merchantID *uuid.UUID, publicID string) (PaymentInvoiceRecord, error) {
 	query := `
 		SELECT id, public_id, merchant_id, external_id, chain_code, network_code, asset, token_mint, decimals,
-		       expected_amount_units, received_amount_units, expected_amount_display, receiving_address, tx_id,
+		       expected_amount_units, received_amount_units, expected_amount_display, receiving_address,
+		       reference_pubkey, baseline_slot, baseline_signature, tx_id,
 		       CASE
 		           WHEN status IN ('created','waiting_for_payment') AND expires_at < NOW() THEN 'expired'
 		           ELSE status
@@ -632,7 +785,8 @@ func (r *Repository) GetMultiChainInvoiceByPublicID(ctx context.Context, merchan
 	err := r.pool.QueryRow(ctx, query, args...).Scan(
 		&rec.ID, &rec.PublicID, &rec.MerchantID, &rec.ExternalID, &rec.Chain, &rec.Network, &rec.Asset,
 		&rec.TokenMint, &rec.Decimals, &rec.ExpectedAmountUnits, &rec.ReceivedAmountUnits,
-		&rec.ExpectedAmountDisplay, &rec.ReceivingAddress, &rec.TxID, &rec.Status, &rec.SettlementPolicy,
+		&rec.ExpectedAmountDisplay, &rec.ReceivingAddress,
+		&rec.ReferencePubkey, &rec.BaselineSlot, &rec.BaselineSignature, &rec.TxID, &rec.Status, &rec.SettlementPolicy,
 		&rec.Description, &rec.SuccessURL, &rec.CancelURL, &rec.ExpiresAt, &rec.ConfirmedAt, &rec.SettledAt, &rec.CreatedAt,
 	)
 	if err != nil {
@@ -656,7 +810,7 @@ func (r *Repository) GetMultiChainPublicCheckoutView(ctx context.Context, public
 	if strings.TrimSpace(branding.AccentColor) == "" {
 		branding.AccentColor = "#F7931A"
 	}
-	qr := BuildSolanaPayURI(inv.ReceivingAddress, inv.Asset, inv.ExpectedAmountDisplay, inv.TokenMint)
+	qr := BuildSolanaPayURI(inv.ReceivingAddress, inv.Asset, inv.ExpectedAmountDisplay, inv.TokenMint, inv.ReferencePubkey)
 	invURL := strings.TrimRight(strings.TrimSpace(publicBaseURL), "/") + "/checkout/" + inv.PublicID
 	inv.QR = qr
 	inv.InvoiceURL = invURL

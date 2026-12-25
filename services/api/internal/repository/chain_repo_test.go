@@ -18,6 +18,13 @@ func TestBuildSolanaPayURI(t *testing.T) {
 		t.Fatalf("USDC URI mismatch: got %q want %q", usdcURI, wantUSDC)
 	}
 
+	ref := "Ref1111111111111111111111111111111111111111"
+	refURI := BuildSolanaPayURI(addr, "SOL", "0.250000000", "", ref)
+	wantRef := "solana:" + addr + "?amount=0.250000000&reference=" + ref
+	if refURI != wantRef {
+		t.Fatalf("SOL ref URI mismatch: got %q want %q", refURI, wantRef)
+	}
+
 	if got := BuildSolanaPayURI("", "SOL", "1.0", ""); got != "" {
 		t.Fatalf("expected empty URI for empty address, got %q", got)
 	}

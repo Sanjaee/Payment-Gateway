@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"encoding/base64"
@@ -261,7 +262,7 @@ func (s *Server) handleListMultiChainInvoices(w http.ResponseWriter, r *http.Req
 	baseURL := strings.TrimRight(s.cfg.PublicBaseURL, "/")
 	for i := range list {
 		list[i].InvoiceURL = baseURL + "/checkout/" + list[i].PublicID
-		list[i].QR = repository.BuildSolanaPayURI(list[i].ReceivingAddress, list[i].Asset, list[i].ExpectedAmountDisplay, list[i].TokenMint)
+		list[i].QR = repository.BuildSolanaPayURI(list[i].ReceivingAddress, list[i].Asset, list[i].ExpectedAmountDisplay, list[i].TokenMint, list[i].ReferencePubkey)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"invoices": list})
 }
@@ -311,6 +312,38 @@ func (s *Server) handleCreateSolanaInvoiceCore(
 		return repository.PaymentInvoiceRecord{}, http.StatusBadRequest, "missing_solana_wallet", "Register a non-custodial Solana wallet before creating SOL/USDC invoices"
 	}
 
+	refPubkey, err := solana.GenerateReferencePubkey()
+	if err != nil {
+		return repository.PaymentInvoiceRecord{}, http.StatusInternalServerError, "reference_gen_failed", "Failed to generate Solana Pay reference key"
+	}
+
+	var baselineSlot uint64
+	var baselineSig string
+	if s.solMgr != nil {
+		slotCtx, slotCancel := context.WithTimeout(r.Context(), 5*time.Second)
+		if liveSlot, sErr := s.solMgr.GetSlot(slotCtx, solana.CommitmentConfirmed); sErr == nil {
+			baselineSlot = liveSlot
+		} else {
+			baselineSlot = s.solMgr.Snapshot().VerifiedSlot
+		}
+		slotCancel()
+
+		sigCtx, sigCancel := context.WithTimeout(r.Context(), 5*time.Second)
+		if sigs, _, sErr := s.solMgr.GetSignaturesForAddress(sigCtx, solWallet.PublicAddress, 1, "", ""); sErr == nil && len(sigs) > 0 {
+			baselineSig = sigs[0].Signature
+			if sigs[0].Slot > baselineSlot {
+				baselineSlot = sigs[0].Slot
+			}
+		}
+		sigCancel()
+	}
+	if baselineSlot == 0 {
+		baselineSlot = solWallet.LastCheckedSlot
+	}
+	if baselineSig == "" {
+		baselineSig = solWallet.LastSignature
+	}
+
 	mRec.Chain = "solana"
 	mRec.Network = normNet
 	mRec.Asset = asset
@@ -319,6 +352,9 @@ func (s *Server) handleCreateSolanaInvoiceCore(
 	mRec.ExpectedUnits = units
 	mRec.ExpectedDisplay = solana.FormatBaseUnits(units, decimals)
 	mRec.ReceivingAddress = solWallet.PublicAddress
+	mRec.ReferencePubkey = refPubkey
+	mRec.BaselineSlot = baselineSlot
+	mRec.BaselineSignature = baselineSig
 	mRec.SettlementPolicy = "confirmed"
 	mRec.ExpiresAt = time.Now().UTC().Add(30 * time.Minute)
 

@@ -28,7 +28,7 @@ import { signAndFinalizePsbt } from '@/lib/bitcoin/signer';
 import { listVaultMetadata } from '@/lib/bitcoin/vault';
 import { markTxNotified, toast } from '@/lib/stores/toastStore';
 import { useVaultStore } from '@/lib/stores/vaultStore';
-import { formatBtcFromSats, formatSats, shortHash } from '@/lib/utils';
+import { formatBtcFromSats, formatSats, sanitizeDecimalInput, shortHash } from '@/lib/utils';
 
 interface WalletMeResp {
   wallet: WalletSummary;
@@ -559,12 +559,13 @@ export function WithdrawModal({
                   </div>
                   <Input
                     id="wd-amt"
+                    inputMode="decimal"
                     placeholder="0.00100000"
                     value={amountBtc}
                     onChange={(e) => {
                       setSendMax(false);
                       setMaxQuote(null);
-                      setAmountBtc(e.target.value);
+                      setAmountBtc(sanitizeDecimalInput(e.target.value, 8));
                     }}
                     required
                   />

@@ -533,7 +533,7 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 			"created_at":        solRec.CreatedAt.UTC().Format(time.RFC3339),
 		}
 		if isWhiteLabel {
-			resp["qr"] = repository.BuildSolanaPayURI(solRec.ReceivingAddress, solRec.Asset, solRec.ExpectedAmountDisplay, solRec.TokenMint)
+			resp["qr"] = repository.BuildSolanaPayURI(solRec.ReceivingAddress, solRec.Asset, solRec.ExpectedAmountDisplay, solRec.TokenMint, solRec.ReferencePubkey)
 		} else {
 			resp["invoice_url"] = strings.TrimRight(s.cfg.PublicBaseURL, "/") + "/checkout/" + solRec.PublicID
 		}
@@ -693,7 +693,7 @@ func (s *Server) handleGatewayGetInvoice(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if isWL {
-		mcRec.QR = repository.BuildSolanaPayURI(mcRec.ReceivingAddress, mcRec.Asset, mcRec.ExpectedAmountDisplay, mcRec.TokenMint)
+		mcRec.QR = repository.BuildSolanaPayURI(mcRec.ReceivingAddress, mcRec.Asset, mcRec.ExpectedAmountDisplay, mcRec.TokenMint, mcRec.ReferencePubkey)
 	} else {
 		mcRec.InvoiceURL = strings.TrimRight(s.cfg.PublicBaseURL, "/") + "/checkout/" + mcRec.PublicID
 	}

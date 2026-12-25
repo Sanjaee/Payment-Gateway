@@ -161,7 +161,7 @@ func (s *Server) handleDashboardCreateInvoice(w http.ResponseWriter, r *http.Req
 			writeError(w, status, errCode, errMsg)
 			return
 		}
-		solRec.QR = repository.BuildSolanaPayURI(solRec.ReceivingAddress, solRec.Asset, solRec.ExpectedAmountDisplay, solRec.TokenMint)
+		solRec.QR = repository.BuildSolanaPayURI(solRec.ReceivingAddress, solRec.Asset, solRec.ExpectedAmountDisplay, solRec.TokenMint, solRec.ReferencePubkey)
 		solRec.InvoiceURL = strings.TrimRight(s.cfg.PublicBaseURL, "/") + "/checkout/" + solRec.PublicID
 		writeJSON(w, http.StatusCreated, map[string]any{"invoice": solRec})
 		return
@@ -202,7 +202,7 @@ func (s *Server) handleDashboardGetInvoice(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusNotFound, "not_found", "Invoice not found")
 		return
 	}
-	mcRec.QR = repository.BuildSolanaPayURI(mcRec.ReceivingAddress, mcRec.Asset, mcRec.ExpectedAmountDisplay, mcRec.TokenMint)
+	mcRec.QR = repository.BuildSolanaPayURI(mcRec.ReceivingAddress, mcRec.Asset, mcRec.ExpectedAmountDisplay, mcRec.TokenMint, mcRec.ReferencePubkey)
 	mcRec.InvoiceURL = strings.TrimRight(s.cfg.PublicBaseURL, "/") + "/checkout/" + mcRec.PublicID
 	writeJSON(w, http.StatusOK, map[string]any{"invoice": mcRec})
 }

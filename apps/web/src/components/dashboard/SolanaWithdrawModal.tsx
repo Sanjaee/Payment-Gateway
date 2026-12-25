@@ -21,6 +21,7 @@ import { signSOLTransferLocally } from '@/lib/solana/signer';
 import { decimalToBaseUnits, formatSOL } from '@/lib/solana/token';
 import { markTxNotified, toast } from '@/lib/stores/toastStore';
 import { useVaultStore } from '@/lib/stores/vaultStore';
+import { sanitizeDecimalInput } from '@/lib/utils';
 import type { SolanaWalletItem } from './SolanaDepositModal';
 
 const ESTIMATED_FEE_LAMPORTS = BigInt(5000);
@@ -420,10 +421,11 @@ export function SolanaWithdrawModal({
             </div>
             <Input
               id="sol-wd-amt"
+              inputMode="decimal"
               required
               placeholder="0.01"
               value={amountSol}
-              onChange={(e) => setAmountSol(e.target.value)}
+              onChange={(e) => setAmountSol(sanitizeDecimalInput(e.target.value, 9))}
             />
             {parsedLamports > BigInt(0) && solFiat(parsedLamports) && (
               <div className="text-[11px] text-violet-300/90 tabular-nums">

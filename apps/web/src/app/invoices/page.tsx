@@ -51,7 +51,7 @@ import {
 } from '@/lib/api/market';
 import type { InvoiceRecord } from '@/lib/api/schemas';
 import { toast } from '@/lib/stores/toastStore';
-import { cn, formatBtcFromSats, formatDateTime, formatSats, shortHash } from '@/lib/utils';
+import { cn, formatBtcFromSats, formatDateTime, formatSats, sanitizeDecimalInput, shortHash } from '@/lib/utils';
 
 type CreateAssetOption = 'BTC' | 'SOL' | 'USDC';
 
@@ -564,9 +564,21 @@ export default function InvoicesPage() {
                 <form onSubmit={handleSubmit(onSubmit)} className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   <div>
                     <Label>Amount ({selectedAsset})</Label>
-                    <Input
-                      {...register('amount')}
-                      placeholder={selectedAsset === 'BTC' ? '0.00100000' : selectedAsset === 'SOL' ? '0.500000000' : '25.00'}
+                    <Controller
+                      control={control}
+                      name="amount"
+                      render={({ field }) => (
+                        <Input
+                          {...field}
+                          inputMode="decimal"
+                          value={field.value ?? ''}
+                          onChange={(e) => {
+                            const maxDec = selectedAsset === 'BTC' ? 8 : selectedAsset === 'SOL' ? 9 : 6;
+                            field.onChange(sanitizeDecimalInput(e.target.value, maxDec));
+                          }}
+                          placeholder={selectedAsset === 'BTC' ? '0.00100000' : selectedAsset === 'SOL' ? '0.500000000' : '25.00'}
+                        />
+                      )}
                     />
                     {createFiatPreview && (
                       <p className="text-[11px] text-[var(--fg-muted)] mt-1 tabular-nums">

@@ -54,52 +54,53 @@ Authorization: Bearer pk_test_...:sk_test_...`
   },
   {
     id: 'currencies',
-    title: 'List Currencies (Code & Price)',
-    summary: 'GET /v1/currencies — merchant-enabled coins with live USD prices (API key required).',
-    body: 'Requires X-API-Key and X-API-Secret headers. Fetch all coins enabled for your merchant account (BTC, SOL, USDC_SOL) along with each coin code, currency symbol, chain, network, decimals, minimum amount, live USD price, and ready-to-use whitelabel_request payload. Pass the returned "code" directly to POST /v1/invoices. Append ?all=true to inspect all platform coins including currencies not yet enabled on your account.',
-    codeLabel: 'GET /v1/currencies',
-    code: `curl -s https://zacrypt.com/v1/currencies \\
+    title: 'List & Calculate Currencies (USD → Crypto)',
+    summary: 'GET /v1/currencies?amount_usd=1.00[&code=BTC] — live prices & exact server-side conversion (API key required).',
+    body: 'Requires X-API-Key and X-API-Secret headers. Pass ?amount_usd=1.00 to calculate exact BTC, SOL, and USDC amounts using live global USD rates (with meets_minimum and min_amount_usd checks). Optional &code=BTC filters to a single coin.',
+    codeLabel: 'GET /v1/currencies?amount_usd=1.00',
+    code: `curl -s "https://zacrypt.com/v1/currencies?amount_usd=1.00" \\
   -H "X-API-Key: $ZACRYPT_PK" \\
   -H "X-API-Secret: $ZACRYPT_SK"
 
 // Response:
 {
+  "quote_currency": "USD",
+  "quote_amount_usd": "1.00",
   "currencies": [
-    { "code": "BTC", "currency": "BTC", "chain": "bitcoin", "network": "mainnet", "decimals": 8, "min_amount": "0.00000546", "price_usd": "46400.00" },
-    { "code": "SOL", "currency": "SOL", "chain": "solana", "network": "mainnet-beta", "decimals": 9, "min_amount": "0.000100000", "price_usd": "59.35" },
-    { "code": "USDC_SOL", "currency": "USDC", "chain": "solana", "network": "mainnet-beta", "decimals": 6, "min_amount": "0.01", "price_usd": "1.00" }
-  ],
-  "quote_currency": "USD"
+    { "code": "BTC", "currency": "BTC", "price_usd": "49261.18", "estimated_amount": "0.00002030", "meets_minimum": true, "min_amount_usd": "0.27" },
+    { "code": "SOL", "currency": "SOL", "price_usd": "61.28", "estimated_amount": "0.016318538", "meets_minimum": true, "min_amount_usd": "0.01" },
+    { "code": "USDC_SOL", "currency": "USDC", "price_usd": "1.00", "estimated_amount": "1.00", "meets_minimum": true, "min_amount_usd": "0.01" }
+  ]
 }`
   },
   {
     id: 'create-invoice',
     title: 'Create Invoice / White-Label API',
-    summary: 'POST /v1/invoices — pass "code" ("BTC", "SOL", or "USDC_SOL") in invoice or whitelabel mode.',
-    body: 'Pass the currency "code" from /v1/currencies ("BTC", "SOL", or "USDC_SOL"). In default mode ("invoice"), the response returns invoice_url ("/checkout/{id}"). In White-Label mode (mode: "whitelabel" or white_label: true), it omits invoice_url and returns pure JSON with code, currency, live USD quote (quote_currency, usd_rate, usd_amount), and a BIP21 (bitcoin:) or Solana Pay (solana:) qr URI.',
-    codeLabel: 'Request Examples (by code)',
+    summary: 'POST /v1/invoices — send "amount_usd" (recommended) or native crypto "amount" with "code".',
+    body: 'Pass "code" ("BTC", "SOL", or "USDC_SOL") and either "amount_usd" (server converts USD to exact crypto atomically using live global rates) or native "amount". In White-Label mode (mode: "whitelabel"), it returns pure JSON with locked crypto amount, usd_amount, usd_rate, deposit address, and qr URI.',
+    codeLabel: 'Request Examples (USD or Native Crypto)',
     code: `POST https://zacrypt.com/v1/invoices
 Idempotency-Key: order-10001-create
 
-// 1. Bitcoin Hosted Invoice
+// 1. Recommended: Send USD only -> server returns exact BTC (e.g. "0.00002030")
 {
   "code": "BTC",
   "external_id": "ORDER-10001",
-  "amount": "0.001",
-  "mode": "invoice",
-  "script_type": "bip84"
-}
-
-// 2. Solana Native SOL (White-Label JSON + Solana Pay QR)
-{
-  "code": "SOL",
-  "external_id": "ORDER-10002",
-  "amount": "0.5",
+  "amount_usd": "1.00",
   "mode": "whitelabel",
   "white_label": true
 }
 
-// 3. USDC SPL on Solana (White-Label)
+// 2. Solana Native SOL via USD
+{
+  "code": "SOL",
+  "external_id": "ORDER-10002",
+  "amount_usd": "1.00",
+  "mode": "whitelabel",
+  "white_label": true
+}
+
+// 3. Native Crypto Amount (still supported)
 {
   "code": "USDC_SOL",
   "external_id": "ORDER-10003",

@@ -4,8 +4,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"btc-gateway/api/internal/config"
+	"btc-gateway/api/internal/rates"
 )
 
 func TestResolveInvoiceTarget(t *testing.T) {
@@ -59,7 +61,7 @@ func TestBuildCurrencyCatalog(t *testing.T) {
 		},
 	}
 
-	all := srv.buildCurrencyCatalog(false, false)
+	all := srv.buildCurrencyCatalog(false, false, "", "")
 	list := all["currencies"].([]map[string]any)
 	if len(list) != 3 {
 		t.Fatalf("expected 3 currencies in full catalog, got %d", len(list))
@@ -82,10 +84,59 @@ func TestBuildCurrencyCatalog(t *testing.T) {
 		}
 	}
 
-	filtered := srv.buildCurrencyCatalog(false, true)
+	filtered := srv.buildCurrencyCatalog(false, true, "", "")
 	fList := filtered["currencies"].([]map[string]any)
 	if len(fList) != 1 || fList[0]["code"] != "BTC" {
 		t.Fatalf("expected only BTC when Solana disabled & onlyEnabled=true, got %+v", fList)
+	}
+
+	snap := rates.MarketSnapshot{
+		ActiveSource: "binance_vision",
+		Connected:    true,
+		UpdatedAt:    time.Now().UTC(),
+		Assets: map[string]rates.AssetPrice{
+			"BTC":  {Symbol: "BTC", USD: 49261.18, Source: "binance_vision"},
+			"SOL":  {Symbol: "SOL", USD: 61.28, Source: "binance_vision"},
+			"USDC": {Symbol: "USDC", USD: 1.00, Source: "peg"},
+		},
+	}
+	calc := srv.buildCurrencyCatalogFromSnapshot(true, true, "1.00", "", snap)
+	if calc["quote_amount_usd"] != "1.00" {
+		t.Fatalf("expected quote_amount_usd=1.00, got %v", calc["quote_amount_usd"])
+	}
+	calcList := calc["currencies"].([]map[string]any)
+	if len(calcList) != 3 {
+		t.Fatalf("expected 3 calculated currencies, got %d", len(calcList))
+	}
+	wantEst := map[string]string{
+		"BTC":      "0.00002030",
+		"SOL":      "0.016318538",
+		"USDC_SOL": "1.00",
+	}
+	for _, entry := range calcList {
+		code := entry["code"].(string)
+		if entry["estimated_amount"] != wantEst[code] {
+			t.Fatalf("%s estimated_amount = %v, want %s", code, entry["estimated_amount"], wantEst[code])
+		}
+		if entry["meets_minimum"] != true {
+			t.Fatalf("%s expected meets_minimum=true, got %v", code, entry["meets_minimum"])
+		}
+		wl := entry["whitelabel_request"].(map[string]any)
+		if wl["amount_usd"] != "1.00" {
+			t.Fatalf("%s expected whitelabel_request.amount_usd=1.00, got %+v", code, wl)
+		}
+	}
+
+	single := srv.buildCurrencyCatalogFromSnapshot(true, true, "1.00", "BTC", snap)
+	sList := single["currencies"].([]map[string]any)
+	if len(sList) != 1 || sList[0]["code"] != "BTC" || sList[0]["estimated_amount"] != "0.00002030" {
+		t.Fatalf("expected single BTC calculated entry, got %+v", sList)
+	}
+
+	dust := srv.buildCurrencyCatalogFromSnapshot(true, true, "0.05", "BTC", snap)
+	dList := dust["currencies"].([]map[string]any)
+	if len(dList) != 1 || dList[0]["meets_minimum"] != false || dList[0]["min_amount_usd"] != "0.27" {
+		t.Fatalf("expected dust BTC entry with meets_minimum=false min=0.27, got %+v", dList)
 	}
 }
 

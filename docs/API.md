@@ -12,23 +12,24 @@ Authenticated via `X-API-Key` + `X-API-Secret` (or `Authorization: Bearer <pk>:<
 - `GET/POST/DELETE /v1/webhooks` (`webhooks:manage`)
 - `POST /v1/withdrawals/request` (`withdrawals:request` — creates `pending_signature` PSBT only)
 
-### Example: `GET /v1/currencies` (API Key Required)
+### Example: `GET /v1/currencies?amount_usd=1.00[&code=BTC]` (API Key Required)
 ```bash
-curl -s https://zacrypt.com/v1/currencies \
+curl -s "https://zacrypt.com/v1/currencies?amount_usd=1.00" \
   -H "X-API-Key: $ZACRYPT_PK" \
   -H "X-API-Secret: $ZACRYPT_SK"
 ```
 ```json
 {
+  "quote_currency": "USD",
+  "quote_amount_usd": "1.00",
   "currencies": [
-    { "code": "BTC", "currency": "BTC", "chain": "bitcoin", "network": "mainnet", "decimals": 8, "min_amount": "0.00000546", "price_usd": "85000.00" },
-    { "code": "SOL", "currency": "SOL", "chain": "solana", "network": "mainnet-beta", "decimals": 9, "min_amount": "0.000100000", "price_usd": "180.00" },
-    { "code": "USDC_SOL", "currency": "USDC", "chain": "solana", "network": "mainnet-beta", "decimals": 6, "min_amount": "0.01", "price_usd": "1.00" }
-  ],
-  "quote_currency": "USD"
+    { "code": "BTC", "currency": "BTC", "chain": "bitcoin", "price_usd": "49261.18", "estimated_amount": "0.00002030", "estimated_units": 2030, "meets_minimum": true, "min_amount_usd": "0.27" },
+    { "code": "SOL", "currency": "SOL", "chain": "solana", "price_usd": "61.28", "estimated_amount": "0.016318538", "estimated_units": 16318538, "meets_minimum": true, "min_amount_usd": "0.01" },
+    { "code": "USDC_SOL", "currency": "USDC", "chain": "solana", "price_usd": "1.00", "estimated_amount": "1.00", "estimated_units": 1000000, "meets_minimum": true, "min_amount_usd": "0.01" }
+  ]
 }
 ```
-Pass the returned `"code"` (e.g. `"BTC"`, `"SOL"`, `"USDC_SOL"`) into `POST /v1/invoices`. Append `?all=true` to list all coins including currencies not yet enabled on your merchant account.
+Pass `"code"` and `"amount_usd"` directly into `POST /v1/invoices` (e.g. `{"code":"BTC","amount_usd":"1.00","mode":"whitelabel","white_label":true}`) — Zacrypt converts USD using live global rates and locks the exact crypto amount. Append `?all=true` to list coins not yet enabled on your merchant account.
 
 ## Dashboard Session API (`/api/v1/*`)
 Authenticated via `btc_gw_session` HTTP-only cookie + `X-CSRF-Token` on all mutating methods:

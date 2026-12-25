@@ -126,27 +126,77 @@ const INVOICE_STATUSES = [
 
 const CURRENCIES_TABS: SnippetTab[] = [
   {
-    id: 'curl',
-    label: 'cURL',
-    code: `curl -s https://zacrypt.com/v1/currencies \\
+    id: 'calc',
+    label: 'Calculate (?amount_usd=)',
+    code: `curl -s "https://zacrypt.com/v1/currencies?amount_usd=1.00" \\
   -H "X-API-Key: $ZACRYPT_PK" \\
-  -H "X-API-Secret: $ZACRYPT_SK"`
+  -H "X-API-Secret: $ZACRYPT_SK"
+
+# Filter 1 coin only:
+# curl -s "https://zacrypt.com/v1/currencies?amount_usd=1.00&code=BTC" ...`
   },
   {
     id: 'response',
     label: 'JSON (200)',
     code: `{
+  "quote_currency": "USD",
+  "quote_amount_usd": "1.00",
   "currencies": [
-    { "code": "BTC", "currency": "BTC", "chain": "bitcoin", "network": "mainnet", "decimals": 8, "min_amount": "0.00000546", "price_usd": "85000.00" },
-    { "code": "SOL", "currency": "SOL", "chain": "solana", "network": "mainnet-beta", "decimals": 9, "min_amount": "0.000100000", "price_usd": "180.00" },
-    { "code": "USDC_SOL", "currency": "USDC", "chain": "solana", "network": "mainnet-beta", "decimals": 6, "min_amount": "0.01", "price_usd": "1.00" }
-  ],
-  "quote_currency": "USD"
+    {
+      "code": "BTC",
+      "currency": "BTC",
+      "chain": "bitcoin",
+      "price_usd": "49261.18",
+      "estimated_amount": "0.00002030",
+      "estimated_units": 2030,
+      "meets_minimum": true,
+      "min_amount_usd": "0.27"
+    },
+    {
+      "code": "SOL",
+      "currency": "SOL",
+      "chain": "solana",
+      "price_usd": "61.28",
+      "estimated_amount": "0.016318538",
+      "estimated_units": 16318538,
+      "meets_minimum": true,
+      "min_amount_usd": "0.01"
+    },
+    {
+      "code": "USDC_SOL",
+      "currency": "USDC",
+      "chain": "solana",
+      "price_usd": "1.00",
+      "estimated_amount": "1.00",
+      "estimated_units": 1000000,
+      "meets_minimum": true,
+      "min_amount_usd": "0.01"
+    }
+  ]
 }`
   }
 ];
 
 const CREATE_INVOICE_TABS: SnippetTab[] = [
+  {
+    id: 'usd-wl',
+    label: 'USD → BTC (Recommended)',
+    code: `curl -X POST https://zacrypt.com/v1/invoices \\
+  -H "Content-Type: application/json" \\
+  -H "X-API-Key: $ZACRYPT_PK" \\
+  -H "X-API-Secret: $ZACRYPT_SK" \\
+  -H "Idempotency-Key: order-10001-create" \\
+  -d '{
+    "code": "BTC",
+    "amount_usd": "1.00",
+    "external_id": "ORDER-10001",
+    "mode": "whitelabel",
+    "white_label": true
+  }'
+
+# Server converts $1.00 USD -> exact BTC (e.g. "0.00002030")
+# and locks usd_amount, usd_rate, btc_amount, btc_address, and qr.`
+  },
   {
     id: 'btc',
     label: 'BTC (cURL)',
@@ -760,9 +810,11 @@ Authorization: Bearer pk_live_...:sk_live_...`
                       <code className="font-mono text-[var(--fg)]">GET /v1/currencies</code> requires{' '}
                       <code className="font-mono text-[var(--fg)]">X-API-Key</code> and{' '}
                       <code className="font-mono text-[var(--fg)]">X-API-Secret</code> (any active merchant API key).
-                      Pass the returned <code className="font-mono text-[var(--fg)]">code</code> directly to{' '}
-                      <code className="font-mono text-[var(--fg)]">POST /v1/invoices</code>.
-                      Append <code className="font-mono text-[var(--fg)]">?all=true</code> to inspect all platform coins.
+                      Pass optional <code className="font-mono text-[var(--fg)]">?amount_usd=1.00</code> (and optional{' '}
+                      <code className="font-mono text-[var(--fg)]">&amp;code=BTC</code>) to calculate exact crypto amounts
+                      server-side using live global USD rates. Pass <code className="font-mono text-[var(--fg)]">amount_usd</code> and{' '}
+                      <code className="font-mono text-[var(--fg)]">code</code> to{' '}
+                      <code className="font-mono text-[var(--fg)]">POST /v1/invoices</code> to lock the payment amount.
                     </p>
                     <MultiLangCodeBlock title="GET /v1/currencies" tabs={CURRENCIES_TABS} />
                   </CardContent>

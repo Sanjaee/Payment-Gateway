@@ -107,33 +107,105 @@ func usdcMintForNetwork(solNetwork string) string {
 	return "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU"
 }
 
-func (s *Server) buildCurrencyCatalog(solanaEnabled bool, onlyEnabled bool) map[string]any {
+type coinSpec struct {
+	Decimals int
+	MinUnits int64
+	MinFrac  int
+}
+
+func currencySpecForAsset(asset string) coinSpec {
+	switch strings.ToUpper(strings.TrimSpace(asset)) {
+	case "SOL":
+		return coinSpec{Decimals: 9, MinUnits: 100_000, MinFrac: 9}
+	case "USDC":
+		return coinSpec{Decimals: 6, MinUnits: 10_000, MinFrac: 2}
+	default:
+		return coinSpec{Decimals: 8, MinUnits: 546, MinFrac: 8}
+	}
+}
+
+func cleanRawJSONString(raw json.RawMessage) string {
+	s := strings.Trim(strings.TrimSpace(string(raw)), `"`)
+	if s == "" || s == "null" {
+		return ""
+	}
+	return s
+}
+
+func (s *Server) lookupAssetUSD(asset string) (float64, string) {
+	sym := strings.ToUpper(strings.TrimSpace(asset))
+	if sym == "USDC" {
+		return 1.0, "peg"
+	}
+	if s.priceFeed == nil {
+		return 0, ""
+	}
+	snap := s.priceFeed.Snapshot()
+	if ap, ok := snap.Assets[sym]; ok && ap.USD > 0 {
+		src := ap.Source
+		if src == "" {
+			src = snap.ActiveSource
+		}
+		return ap.USD, src
+	}
+	return 0, ""
+}
+
+func applyUSDCalculation(entry map[string]any, asset string, amountUSDStr string, priceUSD float64) {
+	if amountUSDStr == "" {
+		return
+	}
+	spec := currencySpecForAsset(asset)
+	entry["quote_amount_usd"] = amountUSDStr
+	if wl, ok := entry["whitelabel_request"].(map[string]any); ok {
+		wl["amount_usd"] = amountUSDStr
+	}
+	if priceUSD <= 0 {
+		entry["quote_available"] = false
+		return
+	}
+	conv, err := rates.ConvertUSDToUnits(amountUSDStr, priceUSD, spec.Decimals, spec.MinUnits, spec.MinFrac)
+	if err != nil {
+		entry["quote_available"] = false
+		return
+	}
+	entry["quote_available"] = true
+	entry["estimated_amount"] = conv.Display
+	entry["estimated_units"] = conv.Units
+	entry["meets_minimum"] = conv.MeetsMinimum
+	entry["min_amount_usd"] = conv.MinAmountUSD
+}
+
+func (s *Server) buildCurrencyCatalog(solanaEnabled bool, onlyEnabled bool, amountUSDStr string, filterCode string) map[string]any {
+	var snap rates.MarketSnapshot
+	if s.priceFeed != nil {
+		snap = s.priceFeed.Snapshot()
+	}
+	return s.buildCurrencyCatalogFromSnapshot(solanaEnabled, onlyEnabled, amountUSDStr, filterCode, snap)
+}
+
+func (s *Server) buildCurrencyCatalogFromSnapshot(solanaEnabled bool, onlyEnabled bool, amountUSDStr string, filterCode string, snap rates.MarketSnapshot) map[string]any {
 	var (
 		btcUSD, btcChg float64
 		btcSrc         string
 		solUSD, solChg float64
 		solSrc         string
-		activeSource   string
-		connected      bool
+		activeSource   = snap.ActiveSource
+		connected      = snap.Connected
 		updatedAt      = time.Now().UTC()
 	)
-	if s.priceFeed != nil {
-		snap := s.priceFeed.Snapshot()
-		activeSource = snap.ActiveSource
-		connected = snap.Connected
-		if !snap.UpdatedAt.IsZero() {
-			updatedAt = snap.UpdatedAt
-		}
-		if ap, ok := snap.Assets["BTC"]; ok && ap.USD > 0 {
-			btcUSD = ap.USD
-			btcChg = ap.Change24hPct
-			btcSrc = ap.Source
-		}
-		if ap, ok := snap.Assets["SOL"]; ok && ap.USD > 0 {
-			solUSD = ap.USD
-			solChg = ap.Change24hPct
-			solSrc = ap.Source
-		}
+	if !snap.UpdatedAt.IsZero() {
+		updatedAt = snap.UpdatedAt
+	}
+	if ap, ok := snap.Assets["BTC"]; ok && ap.USD > 0 {
+		btcUSD = ap.USD
+		btcChg = ap.Change24hPct
+		btcSrc = ap.Source
+	}
+	if ap, ok := snap.Assets["SOL"]; ok && ap.USD > 0 {
+		solUSD = ap.USD
+		solChg = ap.Change24hPct
+		solSrc = ap.Source
 	}
 
 	btcEntry := map[string]any{
@@ -166,6 +238,7 @@ func (s *Server) buildCurrencyCatalog(solanaEnabled bool, onlyEnabled bool) map[
 		btcEntry["price_usd"] = fmt.Sprintf("%.2f", btcUSD)
 		btcEntry["price_usd_numeric"] = btcUSD
 	}
+	applyUSDCalculation(btcEntry, "BTC", amountUSDStr, btcUSD)
 
 	solEntry := map[string]any{
 		"code":                  "SOL",
@@ -197,6 +270,7 @@ func (s *Server) buildCurrencyCatalog(solanaEnabled bool, onlyEnabled bool) map[
 		solEntry["price_usd"] = fmt.Sprintf("%.2f", solUSD)
 		solEntry["price_usd_numeric"] = solUSD
 	}
+	applyUSDCalculation(solEntry, "SOL", amountUSDStr, solUSD)
 
 	usdcEntry := map[string]any{
 		"code":                  "USDC_SOL",
@@ -227,19 +301,26 @@ func (s *Server) buildCurrencyCatalog(solanaEnabled bool, onlyEnabled bool) map[
 			"mode":     "whitelabel",
 		},
 	}
+	applyUSDCalculation(usdcEntry, "USDC", amountUSDStr, 1.0)
 
 	all := []map[string]any{btcEntry, solEntry, usdcEntry}
 	currencies := make([]map[string]any, 0, len(all))
+	normFilter := strings.ToUpper(strings.TrimSpace(filterCode))
 	for _, entry := range all {
 		if onlyEnabled {
 			if en, _ := entry["enabled"].(bool); !en {
 				continue
 			}
 		}
+		if normFilter != "" {
+			if code, _ := entry["code"].(string); !strings.EqualFold(code, normFilter) {
+				continue
+			}
+		}
 		currencies = append(currencies, entry)
 	}
 
-	return map[string]any{
+	out := map[string]any{
 		"currencies":          currencies,
 		"count":               len(currencies),
 		"quote_currency":      "USD",
@@ -247,6 +328,10 @@ func (s *Server) buildCurrencyCatalog(solanaEnabled bool, onlyEnabled bool) map[
 		"active_price_source": activeSource,
 		"updated_at":          updatedAt.UTC().Format(time.RFC3339),
 	}
+	if amountUSDStr != "" {
+		out["quote_amount_usd"] = amountUSDStr
+	}
+	return out
 }
 
 func structToMap(v any) (map[string]any, error) {
@@ -263,11 +348,33 @@ func structToMap(v any) (map[string]any, error) {
 
 func (s *Server) handleGatewayListCurrencies(w http.ResponseWriter, r *http.Request) {
 	apiKey, _ := apiKeyFromContext(r.Context())
+	q := r.URL.Query()
+
+	var normalizedUSD string
+	if rawUSD := strings.TrimSpace(q.Get("amount_usd")); rawUSD != "" {
+		norm, _, err := rates.ValidatePositiveDecimal(rawUSD, rates.DefaultMaxUSDWhole)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_amount_usd", err.Error())
+			return
+		}
+		normalizedUSD = norm
+	}
+
+	var filterCode string
+	if rawCode := strings.TrimSpace(q.Get("code")); rawCode != "" {
+		_, _, resolvedCode, err := resolveInvoiceTarget(rawCode, "", "", "")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_currency_code", err.Error())
+			return
+		}
+		filterCode = resolvedCode
+	}
+
 	solWallets, err := s.repo.ListSolanaWallets(r.Context(), apiKey.UserID, s.cfg.SolNetwork)
 	hasSol := err == nil && len(solWallets) > 0
-	onlyEnabled := !strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("all")), "true")
+	onlyEnabled := !strings.EqualFold(strings.TrimSpace(q.Get("all")), "true")
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, s.buildCurrencyCatalog(hasSol, onlyEnabled))
+	writeJSON(w, http.StatusOK, s.buildCurrencyCatalog(hasSol, onlyEnabled, normalizedUSD, filterCode))
 }
 
 func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Request) {
@@ -297,21 +404,23 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 	}
 
 	var req struct {
-		ExternalID  string          `json:"external_id"`
-		OrderID     string          `json:"order_id"`
-		Code        string          `json:"code"`
-		Chain       string          `json:"chain"`
-		Network     string          `json:"network"`
-		Asset       string          `json:"asset"`
-		Amount      json.RawMessage `json:"amount"`
-		Currency    string          `json:"currency"`
-		Mode        string          `json:"mode"`
-		WhiteLabel  bool            `json:"white_label"`
-		Description string          `json:"description"`
-		ScriptType  string          `json:"script_type"`
-		SuccessURL  string          `json:"success_url"`
-		CancelURL   string          `json:"cancel_url"`
-		Metadata    map[string]any  `json:"metadata"`
+		ExternalID     string          `json:"external_id"`
+		OrderID        string          `json:"order_id"`
+		Code           string          `json:"code"`
+		Chain          string          `json:"chain"`
+		Network        string          `json:"network"`
+		Asset          string          `json:"asset"`
+		Amount         json.RawMessage `json:"amount"`
+		AmountUSD      json.RawMessage `json:"amount_usd"`
+		AmountCurrency string          `json:"amount_currency"`
+		Currency       string          `json:"currency"`
+		Mode           string          `json:"mode"`
+		WhiteLabel     bool            `json:"white_label"`
+		Description    string          `json:"description"`
+		ScriptType     string          `json:"script_type"`
+		SuccessURL     string          `json:"success_url"`
+		CancelURL      string          `json:"cancel_url"`
+		Metadata       map[string]any  `json:"metadata"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
@@ -325,10 +434,56 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "invalid_currency_code", targetErr.Error())
 		return
 	}
-	amtStr := strings.Trim(strings.TrimSpace(string(req.Amount)), `"`)
-	if amtStr == "" || amtStr == "null" {
-		writeError(w, http.StatusBadRequest, "missing_amount", "amount is required")
+
+	amtStr := cleanRawJSONString(req.Amount)
+	amtUSDStr := cleanRawJSONString(req.AmountUSD)
+	amtCur := strings.ToUpper(strings.TrimSpace(req.AmountCurrency))
+	if amtUSDStr != "" && amtStr != "" && amtCur != "USD" {
+		writeError(w, http.StatusBadRequest, "ambiguous_amount", "Specify either amount (crypto) or amount_usd (USD), not both")
 		return
+	}
+	if amtUSDStr == "" && amtCur == "USD" {
+		amtUSDStr = amtStr
+		amtStr = ""
+	}
+	if amtUSDStr == "" && amtStr == "" {
+		writeError(w, http.StatusBadRequest, "missing_amount", "amount or amount_usd is required")
+		return
+	}
+
+	var (
+		lockedUSDAmount string
+		lockedUSDRate   float64
+		lockedUSDSource string
+	)
+	if amtUSDStr != "" {
+		normalizedUSD, _, err := rates.ValidatePositiveDecimal(amtUSDStr, rates.DefaultMaxUSDWhole)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_amount_usd", err.Error())
+			return
+		}
+		priceUSD, priceSrc := s.lookupAssetUSD(resolvedAsset)
+		if priceUSD <= 0 {
+			writeError(w, http.StatusServiceUnavailable, "price_feed_unavailable", "Live USD price feed unavailable for "+resolvedAsset)
+			return
+		}
+		spec := currencySpecForAsset(resolvedAsset)
+		conv, err := rates.ConvertUSDToUnits(normalizedUSD, priceUSD, spec.Decimals, spec.MinUnits, spec.MinFrac)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "conversion_failed", err.Error())
+			return
+		}
+		if !conv.MeetsMinimum {
+			minDisplay := rates.FormatBaseUnits(spec.MinUnits, spec.Decimals, spec.MinFrac)
+			writeError(w, http.StatusBadRequest, "amount_below_minimum",
+				fmt.Sprintf("$%s USD converts to %s %s, below minimum %s %s (minimum ~$%s USD)",
+					normalizedUSD, conv.Display, resolvedAsset, minDisplay, resolvedAsset, conv.MinAmountUSD))
+			return
+		}
+		amtStr = conv.Display
+		lockedUSDAmount = conv.QuoteAmountUSD
+		lockedUSDRate = priceUSD
+		lockedUSDSource = priceSrc
 	}
 	if chainCode == "solana" {
 		mode := strings.ToLower(strings.TrimSpace(req.Mode))
@@ -382,7 +537,14 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 		} else {
 			resp["invoice_url"] = strings.TrimRight(s.cfg.PublicBaseURL, "/") + "/checkout/" + solRec.PublicID
 		}
-		if amtFloat, pErr := strconv.ParseFloat(solRec.ExpectedAmountDisplay, 64); pErr == nil && amtFloat > 0 {
+		if lockedUSDAmount != "" {
+			resp["quote_currency"] = "USD"
+			resp["usd_amount"] = lockedUSDAmount
+			resp["usd_rate"] = lockedUSDRate
+			if lockedUSDSource != "" {
+				resp["usd_source"] = lockedUSDSource
+			}
+		} else if amtFloat, pErr := strconv.ParseFloat(solRec.ExpectedAmountDisplay, 64); pErr == nil && amtFloat > 0 {
 			s.attachUSDQuote(resp, solRec.Asset, amtFloat)
 		}
 		if idemKey != "" {
@@ -450,7 +612,16 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 		"expires_at":     rec.ExpiresAt.UTC().Format(time.RFC3339),
 		"created_at":     rec.CreatedAt.UTC().Format(time.RFC3339),
 	}
-	s.attachUSDQuote(resp, "BTC", float64(rec.RequiredSats)/1e8)
+	if lockedUSDAmount != "" {
+		resp["quote_currency"] = "USD"
+		resp["usd_amount"] = lockedUSDAmount
+		resp["usd_rate"] = lockedUSDRate
+		if lockedUSDSource != "" {
+			resp["usd_source"] = lockedUSDSource
+		}
+	} else {
+		s.attachUSDQuote(resp, "BTC", float64(rec.RequiredSats)/1e8)
+	}
 	if isWhiteLabel {
 		resp["qr"] = rec.QR
 	} else {

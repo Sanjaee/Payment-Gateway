@@ -338,8 +338,12 @@ func (s *Server) requireAPIKey(requiredPerm string) func(http.Handler) http.Hand
 				return
 			}
 
-			// Sliding/fixed window rate limit: 120 requests/minute per API Key ID (with in-memory fallback if Redis fails)
-			allowed, _, _ := s.redis.AllowRateLimit(r.Context(), "rl:apikey:"+authKey.KeyID, 120, time.Minute)
+			// Sliding/fixed window rate limit per API Key ID (configurable via API_KEY_RATE_LIMIT_PER_MIN, default 300/min)
+			keyLimit := int64(s.cfg.APIKeyRateLimitPerMin)
+			if keyLimit <= 0 {
+				keyLimit = 300
+			}
+			allowed, _, _ := s.redis.AllowRateLimit(r.Context(), "rl:apikey:"+authKey.KeyID, keyLimit, time.Minute)
 			if !allowed {
 				w.Header().Set("Retry-After", "60")
 				writeError(w, http.StatusTooManyRequests, "rate_limited", "API rate limit exceeded")

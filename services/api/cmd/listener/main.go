@@ -37,7 +37,29 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
+	if err != nil {
+		logger.Error("pg_parse_config_failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	maxConns := cfg.PGMaxConns
+	if maxConns <= 0 || maxConns > 15 {
+		maxConns = 15
+	}
+	poolCfg.MaxConns = maxConns
+	minConns := cfg.PGMinConns
+	if minConns <= 0 {
+		minConns = 2
+	}
+	if minConns > maxConns {
+		minConns = maxConns
+	}
+	poolCfg.MinConns = minConns
+	poolCfg.MaxConnLifetime = 30 * time.Minute
+	poolCfg.MaxConnIdleTime = 5 * time.Minute
+	poolCfg.HealthCheckPeriod = 30 * time.Second
+
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		logger.Error("pg_connect_failed", slog.String("error", err.Error()))
 		os.Exit(1)

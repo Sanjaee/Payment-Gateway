@@ -66,6 +66,9 @@ type Config struct {
 	ProviderWSMaxAddresses    int
 
 	APIListenAddr           string
+	APIKeyRateLimitPerMin   int
+	PGMaxConns              int32
+	PGMinConns              int32
 	AllowedOrigin           string
 	PublicBaseURL           string
 	GoogleClientID          string
@@ -268,6 +271,9 @@ func Load() (Config, error) {
 		ProviderWSMaxAddresses:    getEnvInt("PROVIDER_WS_MAX_ADDRESSES", 5000, 50),
 
 		APIListenAddr:           getEnv("API_LISTEN_ADDR", ":8081"),
+		APIKeyRateLimitPerMin:   clampInt(getEnvInt("API_KEY_RATE_LIMIT_PER_MIN", 300, 30), 30, 6000),
+		PGMaxConns:              int32(clampInt(getEnvInt("PG_MAX_CONNS", 25, 4), 4, 60)),
+		PGMinConns:              int32(clampInt(getEnvInt("PG_MIN_CONNS", 4, 1), 1, 20)),
 		AllowedOrigin:           getEnv("ALLOWED_ORIGIN", "http://localhost:3000"),
 		PublicBaseURL:           strings.TrimRight(getEnv("PUBLIC_BASE_URL", "http://localhost:3000"), "/"),
 		GoogleClientID:          getEnv("GOOGLE_CLIENT_ID", ""),
@@ -427,4 +433,14 @@ func getEnvInt(key string, fallback, minVal int) int {
 		return fallback
 	}
 	return n
+}
+
+func clampInt(val, minVal, maxVal int) int {
+	if val < minVal {
+		return minVal
+	}
+	if val > maxVal {
+		return maxVal
+	}
+	return val
 }

@@ -21,6 +21,7 @@ import (
 	"btc-gateway/api/internal/websocket"
 	"btc-gateway/api/internal/withdrawal"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -41,7 +42,27 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
+	if err != nil {
+		logger.Error("pg_parse_config_failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	poolCfg.MaxConns = cfg.PGMaxConns
+	if poolCfg.MaxConns <= 0 {
+		poolCfg.MaxConns = 25
+	}
+	poolCfg.MinConns = cfg.PGMinConns
+	if poolCfg.MinConns <= 0 {
+		poolCfg.MinConns = 4
+	}
+	if poolCfg.MinConns > poolCfg.MaxConns {
+		poolCfg.MinConns = poolCfg.MaxConns
+	}
+	poolCfg.MaxConnLifetime = 30 * time.Minute
+	poolCfg.MaxConnIdleTime = 5 * time.Minute
+	poolCfg.HealthCheckPeriod = 30 * time.Second
+
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		logger.Error("pg_connect_failed", slog.String("error", err.Error()))
 		os.Exit(1)
@@ -175,26 +196,27 @@ func listenPostgresEvents(ctx context.Context, dbURL string, hub *websocket.Hub,
 		if ctx.Err() != nil {
 			return
 		}
-		pool, err := pgxpool.New(ctx, dbURL)
+		conn, err := pgx.Connect(ctx, dbURL)
 		if err != nil {
-			time.Sleep(3 * time.Second)
-			continue
-		}
-		conn, err := pool.Acquire(ctx)
-		if err != nil {
-			pool.Close()
-			time.Sleep(3 * time.Second)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(3 * time.Second):
+			}
 			continue
 		}
 		if _, err := conn.Exec(ctx, "LISTEN "+repository.NotifyChannel); err != nil {
-			conn.Release()
-			pool.Close()
-			time.Sleep(3 * time.Second)
+			_ = conn.Close(context.Background())
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(2 * time.Second):
+			}
 			continue
 		}
 
 		for {
-			notif, err := conn.Conn().WaitForNotification(ctx)
+			notif, err := conn.WaitForNotification(ctx)
 			if err != nil {
 				logger.Warn("pg_notify_reconnect", slog.String("error", err.Error()))
 				break
@@ -204,8 +226,7 @@ func listenPostgresEvents(ctx context.Context, dbURL string, hub *websocket.Hub,
 				hub.Broadcast(env)
 			}
 		}
-		conn.Release()
-		pool.Close()
+		_ = conn.Close(context.Background())
 		select {
 		case <-ctx.Done():
 			return

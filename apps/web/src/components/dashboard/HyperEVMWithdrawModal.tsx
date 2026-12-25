@@ -46,7 +46,13 @@ export function HyperEVMWithdrawModal({
   const [vaultPass, setVaultPass] = useState('');
   const [busy, setBusy] = useState(false);
   const [errMsg, setErrMsg] = useState('');
-  const [completed, setCompleted] = useState<{ txHash: string; amount: string } | null>(null);
+  const [completed, setCompleted] = useState<{
+    txHash: string;
+    feeTxHash?: string;
+    amount: string;
+    platformFee?: string;
+    treasury?: string;
+  } | null>(null);
 
   const { data: feeParams } = useQuery({
     queryKey: ['hyperevm-fee-params', network],
@@ -59,6 +65,11 @@ export function HyperEVMWithdrawModal({
         max_priority_fee_per_gas_wei: string;
         estimated_fee_wei: string;
         estimated_fee_hype: string;
+        platform_fee_enabled?: boolean;
+        platform_fee_bps?: number;
+        platform_fee_min_wei?: string;
+        min_withdrawal_wei?: string;
+        platform_treasury_address?: string;
       }>('/api/v1/hyperevm/fee-params'),
     enabled: open,
     staleTime: 10_000
@@ -77,9 +88,25 @@ export function HyperEVMWithdrawModal({
       !unlockedFingerprint ||
       unlockedFingerprint.toLowerCase() === masterFingerprint.toLowerCase());
 
+  const platformTreasuryAddress = feeParams?.platform_treasury_address ?? '';
+  const isSelfTreasury =
+    Boolean(platformTreasuryAddress) &&
+    destAddress.trim().toLowerCase() === platformTreasuryAddress.toLowerCase();
+  const platformFeeEnabled = Boolean(
+    feeParams?.platform_fee_enabled && platformTreasuryAddress && !isSelfTreasury
+  );
+  const platformFeeBps = platformFeeEnabled ? (feeParams?.platform_fee_bps ?? 0) : 0;
+  const platformFeeMinWei = BigInt(feeParams?.platform_fee_min_wei || '100000000000000');
+  const minWithdrawalWei = BigInt(feeParams?.min_withdrawal_wei || MIN_HYPE_WEI.toString());
+
   const availWei = BigInt(wallet?.balance_wei || '0');
   const estFeeWei = BigInt(feeParams?.estimated_fee_wei || '21000000000000'); // 21k * 1 gwei default
-  const maxSendWei = availWei > estFeeWei ? availWei - estFeeWei : BigInt(0);
+  const reservedGasWei = platformFeeEnabled ? estFeeWei * BigInt(2) : estFeeWei;
+  const availAfterGas = availWei > reservedGasWei ? availWei - reservedGasWei : BigInt(0);
+  const maxSendWei =
+    platformFeeEnabled && platformFeeBps > 0
+      ? (availAfterGas * BigInt(10000)) / BigInt(10000 + platformFeeBps)
+      : availAfterGas;
 
   const hypeFiat = (wei: bigint) =>
     formatAssetUsd('HYPE', Number(formatWeiToHype(wei, 9)), market);
@@ -90,6 +117,15 @@ export function HyperEVMWithdrawModal({
   } catch {
     parsedWei = BigInt(0);
   }
+  const platformFeeWei =
+    platformFeeEnabled && platformFeeBps > 0 && parsedWei > BigInt(0)
+      ? (() => {
+          const f = (parsedWei * BigInt(platformFeeBps)) / BigInt(10000);
+          return f >= platformFeeMinWei ? f : BigInt(0);
+        })()
+      : BigInt(0);
+  const txGasWei = platformFeeWei > BigInt(0) ? estFeeWei * BigInt(2) : estFeeWei;
+  const totalSpendWei = parsedWei + platformFeeWei + txGasWei;
 
   const reset = () => {
     setDestAddress('');
@@ -123,12 +159,20 @@ export function HyperEVMWithdrawModal({
       setErrMsg(err instanceof Error ? err.message : 'Invalid HYPE amount.');
       return;
     }
-    if (valWei < MIN_HYPE_WEI) {
-      setErrMsg('Minimum HYPE withdrawal is 0.0001 HYPE.');
+    if (valWei < minWithdrawalWei) {
+      setErrMsg(`Minimum HYPE withdrawal is ${formatWeiToHype(minWithdrawalWei, 9)} HYPE.`);
       return;
     }
-    if (valWei + estFeeWei > availWei) {
-      setErrMsg('Insufficient HYPE balance to cover transfer amount and gas fee.');
+    const checkFeeWei =
+      platformFeeEnabled && platformFeeBps > 0
+        ? (() => {
+            const f = (valWei * BigInt(platformFeeBps)) / BigInt(10000);
+            return f >= platformFeeMinWei ? f : BigInt(0);
+          })()
+        : BigInt(0);
+    const checkGasWei = checkFeeWei > BigInt(0) ? estFeeWei * BigInt(2) : estFeeWei;
+    if (valWei + checkFeeWei + checkGasWei > availWei) {
+      setErrMsg('Insufficient HYPE balance to cover transfer amount, platform fee, and gas.');
       return;
     }
 
@@ -153,6 +197,10 @@ export function HyperEVMWithdrawModal({
         gas_limit: number;
         max_fee_per_gas_wei: string;
         max_priority_fee_per_gas_wei: string;
+        platform_fee_enabled?: boolean;
+        platform_fee_bps?: number;
+        platform_fee_min_wei?: string;
+        platform_treasury_address?: string;
       }>('/api/v1/hyperevm/fee-params');
 
       const signed = signEVMTransferLocally(
@@ -175,17 +223,65 @@ export function HyperEVMWithdrawModal({
         wallet.derivation_path
       );
 
-      const res = await apiRequest<{ tx_hash: string }>('/api/v1/hyperevm/broadcast', {
+      const liveTreasury = live.platform_treasury_address ?? '';
+      const liveFeeEnabled = Boolean(
+        live.platform_fee_enabled &&
+          liveTreasury &&
+          dest.toLowerCase() !== liveTreasury.toLowerCase()
+      );
+      const liveFeeBps = liveFeeEnabled ? (live.platform_fee_bps ?? 0) : 0;
+      const liveMinFeeWei = BigInt(live.platform_fee_min_wei || '100000000000000');
+      const liveFeeWei =
+        liveFeeEnabled && liveFeeBps > 0
+          ? (() => {
+              const f = (valWei * BigInt(liveFeeBps)) / BigInt(10000);
+              return f >= liveMinFeeWei ? f : BigInt(0);
+            })()
+          : BigInt(0);
+
+      let feeRawTxHex: string | undefined;
+      if (liveFeeWei > BigInt(0) && liveTreasury) {
+        const signedFee = signEVMTransferLocally(
+          activeSeed,
+          {
+            chainId: live.chain_id,
+            fromAddress: wallet.public_address,
+            toAddress: liveTreasury,
+            nonce: BigInt(live.nonce + 1),
+            maxPriorityFeePerGasWei: BigInt(live.max_priority_fee_per_gas_wei),
+            maxFeePerGasWei: BigInt(live.max_fee_per_gas_wei),
+            gasLimit: BigInt(live.gas_limit || 21_000),
+            valueWei: liveFeeWei
+          },
+          {
+            chainId: live.chain_id,
+            toAddress: liveTreasury,
+            valueWei: liveFeeWei
+          },
+          wallet.derivation_path
+        );
+        feeRawTxHex = signedFee.rawTxHex;
+      }
+
+      const res = await apiRequest<{ tx_hash: string; fee_tx_hash?: string }>('/api/v1/hyperevm/broadcast', {
         method: 'POST',
         body: JSON.stringify({
           raw_tx_hex: signed.rawTxHex,
+          ...(feeRawTxHex ? { fee_raw_tx_hex: feeRawTxHex, platform_fee_wei: liveFeeWei.toString() } : {}),
           to_address: dest,
           amount_wei: valWei.toString()
         })
       });
 
       const sentDisplay = formatWeiToHype(valWei, 9);
-      setCompleted({ txHash: res.tx_hash, amount: sentDisplay });
+      const feeDisplay = liveFeeWei > BigInt(0) ? formatWeiToHype(liveFeeWei, 9) : undefined;
+      setCompleted({
+        txHash: res.tx_hash,
+        feeTxHash: res.fee_tx_hash,
+        amount: sentDisplay,
+        platformFee: feeDisplay,
+        treasury: liveTreasury || undefined
+      });
       setVaultPass('');
       if (markTxNotified(`hype:out:${res.tx_hash}`)) {
         toast({ title: 'HYPE Sent', description: `-${sentDisplay} HYPE` });
@@ -216,6 +312,19 @@ export function HyperEVMWithdrawModal({
               <span className="text-[var(--fg-muted)]">Amount</span>
               <span className="font-semibold">{completed.amount} HYPE</span>
             </div>
+            {completed.platformFee && (
+              <div className="flex justify-between">
+                <span className="text-[var(--fg-muted)]">Platform fee</span>
+                <span>
+                  {completed.platformFee} HYPE
+                  {completed.treasury && (
+                    <span className="ml-1 text-[10px] text-[var(--fg-muted)] font-mono">
+                      ({shortenEVMAddress(completed.treasury, 5, 4)})
+                    </span>
+                  )}
+                </span>
+              </div>
+            )}
             <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border)]">
               <span className="text-[var(--fg-muted)]">Tx Hash</span>
               <div className="flex items-center gap-2">
@@ -292,10 +401,71 @@ export function HyperEVMWithdrawModal({
             {parsedWei > BigInt(0) && hypeFiat(parsedWei) && (
               <div className="text-[11px] text-[#97FCE4]/90 tabular-nums">≈ {hypeFiat(parsedWei)}</div>
             )}
-            <div className="text-[11px] text-[var(--fg-muted)] tabular-nums">
-              Estimated max gas fee: {formatWeiToHype(estFeeWei, 9)} HYPE (21,000 gas · EIP-1559)
+            <div className="text-[11px] text-[var(--fg-muted)] tabular-nums space-y-0.5">
+              <div>
+                Estimated max gas fee: {formatWeiToHype(txGasWei, 9)} HYPE (EIP-1559)
+              </div>
+              {platformFeeEnabled && (
+                <div>
+                  Min withdrawal: {formatWeiToHype(minWithdrawalWei, 9)} HYPE • Platform fee:{' '}
+                  {(platformFeeBps / 100).toFixed(2)}%
+                </div>
+              )}
             </div>
           </div>
+
+          {parsedWei > BigInt(0) && (
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3.5 space-y-1.5 text-xs tabular-nums">
+              <div className="flex justify-between">
+                <span className="text-[var(--fg-muted)]">Send Amount</span>
+                <span className="font-medium">
+                  {formatWeiToHype(parsedWei, 9)} HYPE
+                  {hypeFiat(parsedWei) && (
+                    <span className="ml-1.5 font-normal text-[var(--fg-muted)]">
+                      ≈ {hypeFiat(parsedWei)}
+                    </span>
+                  )}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--fg-muted)]">Max Gas Fee</span>
+                <span>{formatWeiToHype(txGasWei, 9)} HYPE</span>
+              </div>
+              {platformFeeEnabled && (
+                <div className="flex justify-between">
+                  <span className="text-[var(--fg-muted)]">
+                    Platform Fee ({(platformFeeBps / 100).toFixed(2)}%)
+                  </span>
+                  <div className="text-right">
+                    <div>
+                      {formatWeiToHype(platformFeeWei, 9)} HYPE
+                      {platformFeeWei > BigInt(0) && hypeFiat(platformFeeWei) && (
+                        <span className="ml-1.5 text-[var(--fg-muted)]">
+                          ≈ {hypeFiat(platformFeeWei)}
+                        </span>
+                      )}
+                    </div>
+                    {platformTreasuryAddress && (
+                      <div className="text-[10px] font-mono text-[var(--fg-muted)]">
+                        {shortenEVMAddress(platformTreasuryAddress, 6, 4)}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+              <div className="flex justify-between border-t border-[var(--border)] pt-1.5 font-semibold">
+                <span>Total Spend</span>
+                <span className="text-[#97FCE4]">
+                  {formatWeiToHype(totalSpendWei, 9)} HYPE
+                  {hypeFiat(totalSpendWei) && (
+                    <span className="ml-1.5 font-normal text-[var(--fg-muted)]">
+                      ≈ {hypeFiat(totalSpendWei)}
+                    </span>
+                  )}
+                </span>
+              </div>
+            </div>
+          )}
 
           {!seedMatchesActive && (
             <div className="space-y-1.5">

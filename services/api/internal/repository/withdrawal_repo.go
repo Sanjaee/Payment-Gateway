@@ -389,14 +389,18 @@ func (r *Repository) CreateWithdrawalRecord(ctx context.Context, rec WithdrawalR
 		return WithdrawalRecord{}, err
 	}
 
-	if rec.PlatformFeeSats > 0 && rec.PlatformFeeAddress != "" && rec.PlatformFeeIndex != nil {
+	if rec.PlatformFeeSats > 0 && rec.PlatformFeeAddress != "" {
+		derivIdx := 0
+		if rec.PlatformFeeIndex != nil {
+			derivIdx = *rec.PlatformFeeIndex
+		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO platform_fee_records (
 				network, withdrawal_id, withdrawal_public_id, merchant_id,
 				fee_bps, withdrawal_amount_sats, fee_sats, treasury_address, derivation_index, status
 			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending_signature')
 		`, rec.Network, rec.ID, rec.PublicID, rec.MerchantID,
-			rec.PlatformFeeBPS, rec.AmountSats, rec.PlatformFeeSats, rec.PlatformFeeAddress, *rec.PlatformFeeIndex); err != nil {
+			rec.PlatformFeeBPS, rec.AmountSats, rec.PlatformFeeSats, rec.PlatformFeeAddress, derivIdx); err != nil {
 			return WithdrawalRecord{}, fmt.Errorf("insert platform fee record: %w", err)
 		}
 	}

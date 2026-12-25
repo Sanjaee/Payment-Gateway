@@ -146,6 +146,8 @@ type SolanaPlatformFeeInput struct {
 	Network                  string
 	WithdrawalPublicID       string
 	MerchantID               uuid.UUID
+	Asset                    string
+	TokenMint                string
 	FeeBPS                   int
 	WithdrawalAmountLamports int64
 	FeeLamports              int64
@@ -154,15 +156,54 @@ type SolanaPlatformFeeInput struct {
 }
 
 func (r *Repository) InsertSolanaPlatformFeeRecord(ctx context.Context, in SolanaPlatformFeeInput) error {
+	asset := strings.ToUpper(strings.TrimSpace(in.Asset))
+	if asset == "" {
+		asset = "SOL"
+	}
 	_, err := r.pool.Exec(ctx, `
 		INSERT INTO solana_platform_fee_records (
-			network_code, withdrawal_public_id, merchant_id, fee_bps,
+			network_code, withdrawal_public_id, merchant_id, asset, token_mint, fee_bps,
 			withdrawal_amount_lamports, fee_lamports, treasury_address, tx_id,
 			status, broadcast_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'broadcast',NOW(),NOW())
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'broadcast',NOW(),NOW())
 		ON CONFLICT (withdrawal_public_id) DO NOTHING
-	`, in.Network, in.WithdrawalPublicID, in.MerchantID, in.FeeBPS,
+	`, in.Network, in.WithdrawalPublicID, in.MerchantID, asset, strings.TrimSpace(in.TokenMint), in.FeeBPS,
 		in.WithdrawalAmountLamports, in.FeeLamports, in.TreasuryAddress, in.TxID)
+	return err
+}
+
+type EVMPlatformFeeInput struct {
+	Chain               string
+	Network             string
+	WithdrawalPublicID  string
+	MerchantID          uuid.UUID
+	Asset               string
+	FeeBPS              int
+	WithdrawalAmountWei string
+	FeeWei              string
+	TreasuryAddress     string
+	TxHash              string
+	FeeTxHash           string
+}
+
+func (r *Repository) InsertEVMPlatformFeeRecord(ctx context.Context, in EVMPlatformFeeInput) error {
+	chain := strings.ToLower(strings.TrimSpace(in.Chain))
+	if chain == "" {
+		chain = "hyperevm"
+	}
+	asset := strings.ToUpper(strings.TrimSpace(in.Asset))
+	if asset == "" {
+		asset = "HYPE"
+	}
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO evm_platform_fee_records (
+			chain_code, network_code, withdrawal_public_id, merchant_id, asset, fee_bps,
+			withdrawal_amount_wei, fee_wei, treasury_address, tx_hash, fee_tx_hash,
+			status, broadcast_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7::numeric,$8::numeric,$9,$10,$11,'broadcast',NOW(),NOW())
+		ON CONFLICT (withdrawal_public_id) DO NOTHING
+	`, chain, in.Network, in.WithdrawalPublicID, in.MerchantID, asset, in.FeeBPS,
+		in.WithdrawalAmountWei, in.FeeWei, in.TreasuryAddress, in.TxHash, in.FeeTxHash)
 	return err
 }
 

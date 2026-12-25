@@ -2,12 +2,14 @@ package config
 
 import (
 	"fmt"
+	"math/big"
 	"net"
 	"os"
 	"strconv"
 	"strings"
 
 	"btc-gateway/api/internal/address"
+	"btc-gateway/api/internal/evm"
 	"btc-gateway/api/internal/solana"
 )
 
@@ -90,14 +92,20 @@ type Config struct {
 	OtelEndpoint            string
 	ScannerPollSeconds      int
 	MigrationsDir           string
-	PlatformFeeBPS             int
-	PlatformTreasuryXpub       string
-	PlatformFeeMinSats         int64
-	SolPlatformFeeBPS          int
-	SolPlatformTreasuryAddress string
-	SolPlatformFeeMinLamports  int64
-	MaxSingleWithdrawalSats    int64
-	AdminEmails                []string
+	PlatformFeeBPS              int
+	PlatformTreasuryXpub        string
+	PlatformTreasuryAddress     string
+	PlatformFeeMinSats          int64
+	SolPlatformFeeBPS           int
+	SolPlatformTreasuryAddress  string
+	SolPlatformFeeMinLamports   int64
+	SolSPLPlatformFeeBPS        int
+	SolSPLPlatformFeeMinUnits   int64
+	HypePlatformFeeBPS          int
+	HypePlatformTreasuryAddress string
+	HypePlatformFeeMinWei       string
+	MaxSingleWithdrawalSats     int64
+	AdminEmails                 []string
 }
 
 func Load() (Config, error) {
@@ -168,8 +176,14 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("invalid PLATFORM_FEE_BPS %q: must be integer 0..1000", getEnv("PLATFORM_FEE_BPS", "0"))
 	}
 	platformTreasuryXpub := strings.TrimSpace(getEnv("PLATFORM_TREASURY_XPUB", ""))
-	if platformFeeBPS > 0 && platformTreasuryXpub == "" {
-		return Config{}, fmt.Errorf("PLATFORM_TREASURY_XPUB is required when PLATFORM_FEE_BPS > 0")
+	platformTreasuryAddress := strings.TrimSpace(getEnv("PLATFORM_TREASURY_ADDRESS", ""))
+	if platformTreasuryAddress != "" {
+		if _, _, err := address.ScriptPubKeyForAddress(platformTreasuryAddress, network); err != nil {
+			return Config{}, fmt.Errorf("invalid PLATFORM_TREASURY_ADDRESS for %s: %w", network, err)
+		}
+	}
+	if platformFeeBPS > 0 && platformTreasuryAddress == "" && platformTreasuryXpub == "" {
+		return Config{}, fmt.Errorf("PLATFORM_TREASURY_ADDRESS or PLATFORM_TREASURY_XPUB is required when PLATFORM_FEE_BPS > 0")
 	}
 	if platformTreasuryXpub != "" {
 		if _, err := address.DeriveBIP84Address(platformTreasuryXpub, network, "external", 0); err != nil {
@@ -199,6 +213,35 @@ func Load() (Config, error) {
 	solPlatformFeeMinLamports, err := strconv.ParseInt(getEnv("SOL_PLATFORM_FEE_MIN_LAMPORTS", "1000"), 10, 64)
 	if err != nil || solPlatformFeeMinLamports < 1000 {
 		solPlatformFeeMinLamports = 1000
+	}
+
+	solSPLPlatformFeeBPSStr := getEnv("SOL_SPL_PLATFORM_FEE_BPS", "")
+	solSPLPlatformFeeBPS := solPlatformFeeBPS
+	if solSPLPlatformFeeBPSStr != "" {
+		solSPLPlatformFeeBPS, err = strconv.Atoi(solSPLPlatformFeeBPSStr)
+		if err != nil || solSPLPlatformFeeBPS < 0 || solSPLPlatformFeeBPS > 1000 {
+			return Config{}, fmt.Errorf("invalid SOL_SPL_PLATFORM_FEE_BPS %q: must be integer 0..1000", solSPLPlatformFeeBPSStr)
+		}
+	}
+	solSPLPlatformFeeMinUnits, err := strconv.ParseInt(getEnv("SOL_SPL_PLATFORM_FEE_MIN_UNITS", "50000"), 10, 64)
+	if err != nil || solSPLPlatformFeeMinUnits < 1000 {
+		solSPLPlatformFeeMinUnits = 50000
+	}
+
+	hypePlatformFeeBPS, err := strconv.Atoi(getEnv("HYPE_PLATFORM_FEE_BPS", "0"))
+	if err != nil || hypePlatformFeeBPS < 0 || hypePlatformFeeBPS > 1000 {
+		return Config{}, fmt.Errorf("invalid HYPE_PLATFORM_FEE_BPS %q: must be integer 0..1000", getEnv("HYPE_PLATFORM_FEE_BPS", "0"))
+	}
+	hypePlatformTreasury := strings.TrimSpace(getEnv("HYPE_PLATFORM_TREASURY_ADDRESS", ""))
+	if hypePlatformTreasury != "" {
+		if err := evm.ValidateAddress(hypePlatformTreasury); err != nil {
+			return Config{}, fmt.Errorf("invalid HYPE_PLATFORM_TREASURY_ADDRESS: %w", err)
+		}
+		hypePlatformTreasury = evm.ToChecksumAddress(hypePlatformTreasury)
+	}
+	hypePlatformFeeMinWei := strings.TrimSpace(getEnv("HYPE_PLATFORM_FEE_MIN_WEI", "100000000000000"))
+	if parsedMinWei, ok := new(big.Int).SetString(hypePlatformFeeMinWei, 10); !ok || parsedMinWei.Sign() <= 0 {
+		return Config{}, fmt.Errorf("invalid HYPE_PLATFORM_FEE_MIN_WEI %q: must be positive integer wei", hypePlatformFeeMinWei)
 	}
 
 	maxSingleWithdrawalSats, err := strconv.ParseInt(getEnv("MAX_SINGLE_WITHDRAWAL_SATS", "0"), 10, 64)
@@ -302,14 +345,20 @@ func Load() (Config, error) {
 		OtelEndpoint:            getEnv("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
 		ScannerPollSeconds:      pollSeconds,
 		MigrationsDir:           getEnv("MIGRATIONS_DIR", "migrations"),
-		PlatformFeeBPS:             platformFeeBPS,
-		PlatformTreasuryXpub:       platformTreasuryXpub,
-		PlatformFeeMinSats:         platformFeeMinSats,
-		SolPlatformFeeBPS:          solPlatformFeeBPS,
-		SolPlatformTreasuryAddress: solPlatformTreasury,
-		SolPlatformFeeMinLamports:  solPlatformFeeMinLamports,
-		MaxSingleWithdrawalSats:    maxSingleWithdrawalSats,
-		AdminEmails:                adminEmails,
+		PlatformFeeBPS:              platformFeeBPS,
+		PlatformTreasuryXpub:        platformTreasuryXpub,
+		PlatformTreasuryAddress:     platformTreasuryAddress,
+		PlatformFeeMinSats:          platformFeeMinSats,
+		SolPlatformFeeBPS:           solPlatformFeeBPS,
+		SolPlatformTreasuryAddress:  solPlatformTreasury,
+		SolPlatformFeeMinLamports:   solPlatformFeeMinLamports,
+		SolSPLPlatformFeeBPS:        solSPLPlatformFeeBPS,
+		SolSPLPlatformFeeMinUnits:   solSPLPlatformFeeMinUnits,
+		HypePlatformFeeBPS:          hypePlatformFeeBPS,
+		HypePlatformTreasuryAddress: hypePlatformTreasury,
+		HypePlatformFeeMinWei:       hypePlatformFeeMinWei,
+		MaxSingleWithdrawalSats:     maxSingleWithdrawalSats,
+		AdminEmails:                 adminEmails,
 	}
 
 	// Default hosted endpoints ONLY when explicitly in multi-provider mode on mainnet/signet.
@@ -389,8 +438,20 @@ func Load() (Config, error) {
 	return cfg, nil
 }
 
+func (c Config) BTCPlatformFeeEnabled() bool {
+	return c.PlatformFeeBPS > 0 && (c.PlatformTreasuryAddress != "" || c.PlatformTreasuryXpub != "")
+}
+
 func (c Config) SolPlatformFeeEnabled() bool {
 	return c.SolPlatformFeeBPS > 0 && c.SolPlatformTreasuryAddress != ""
+}
+
+func (c Config) SolSPLPlatformFeeEnabled() bool {
+	return c.SolSPLPlatformFeeBPS > 0 && c.SolPlatformTreasuryAddress != ""
+}
+
+func (c Config) HypePlatformFeeEnabled() bool {
+	return c.HypePlatformFeeBPS > 0 && c.HypePlatformTreasuryAddress != ""
 }
 
 func (c Config) IsAdminEmail(email string) bool {

@@ -147,6 +147,7 @@ func main() {
 	withdrawSvc := withdrawal.NewServiceWithProvider(repo, providerMgr, cfg.Network, withdrawal.PlatformFeeConfig{
 		FeeBPS:                  cfg.PlatformFeeBPS,
 		TreasuryXpub:            cfg.PlatformTreasuryXpub,
+		TreasuryAddress:         cfg.PlatformTreasuryAddress,
 		MinSats:                 cfg.PlatformFeeMinSats,
 		MaxSingleWithdrawalSats: cfg.MaxSingleWithdrawalSats,
 	})

@@ -56,12 +56,13 @@ type FeeEstimate struct {
 type PlatformFeeConfig struct {
 	FeeBPS                  int
 	TreasuryXpub            string
+	TreasuryAddress         string
 	MinSats                 int64
 	MaxSingleWithdrawalSats int64
 }
 
 func (c PlatformFeeConfig) Enabled() bool {
-	return c.FeeBPS > 0 && strings.TrimSpace(c.TreasuryXpub) != ""
+	return c.FeeBPS > 0 && (strings.TrimSpace(c.TreasuryAddress) != "" || strings.TrimSpace(c.TreasuryXpub) != "")
 }
 
 // ChainClient abstracts fee estimation, mempool preflight, and broadcast so withdrawals
@@ -93,16 +94,17 @@ func (a rpcChainAdapter) BroadcastTransaction(ctx context.Context, txHex string)
 }
 
 type Service struct {
-	repo           *repository.Repository
-	chain          ChainClient
-	network        string
-	pfCfg          PlatformFeeConfig
-	broadcastLocks sync.Map
+	repo                *repository.Repository
+	chain               ChainClient
+	network             string
+	pfCfg               PlatformFeeConfig
+	platformFeeAddrType string
+	broadcastLocks      sync.Map
 
-	feeCacheMu     sync.RWMutex
-	feeCache       FeeEstimate
-	feeCacheAt     time.Time
-	feeCacheTTL    time.Duration
+	feeCacheMu  sync.RWMutex
+	feeCache    FeeEstimate
+	feeCacheAt  time.Time
+	feeCacheTTL time.Duration
 }
 
 func NewService(repo *repository.Repository, rpc *bitcoin.RPCClient, network string, pfCfg PlatformFeeConfig) *Service {
@@ -117,7 +119,19 @@ func NewServiceWithProvider(repo *repository.Repository, chain ChainClient, netw
 	if pfCfg.MinSats < DustThresholdSats {
 		pfCfg.MinSats = DustThresholdSats
 	}
-	return &Service{repo: repo, chain: chain, network: network, pfCfg: pfCfg}
+	pfAddrType := "p2wpkh"
+	if staticAddr := strings.TrimSpace(pfCfg.TreasuryAddress); staticAddr != "" {
+		if _, t, err := address.ScriptPubKeyForAddress(staticAddr, network); err == nil && t != "" {
+			pfAddrType = t
+		}
+	}
+	return &Service{
+		repo:                repo,
+		chain:               chain,
+		network:             network,
+		pfCfg:               pfCfg,
+		platformFeeAddrType: pfAddrType,
+	}
 }
 
 // MinWithdrawalSats returns the minimum withdrawal amount in satoshis required
@@ -230,13 +244,14 @@ func (s *Service) MaxSpendableSats(ctx context.Context, walletID uuid.UUID, dest
 	if len(utxos) == 0 {
 		return 0, 0, 0, ErrInsufficientFunds
 	}
-	_, sendAmt, minerFee, platformFee, _, err := SelectUTXOsAndComputeFeesWithPlatformFee(
-		utxos, 0, feeRateSatVB, destType, true, s.pfCfg.FeeBPS, s.pfCfg.MinSats, s.pfCfg.Enabled(),
+	pfEnabled := s.pfCfg.Enabled() && (s.pfCfg.TreasuryAddress == "" || !strings.EqualFold(strings.TrimSpace(destAddress), strings.TrimSpace(s.pfCfg.TreasuryAddress)))
+	_, sendAmt, minerFee, platformFee, _, err := SelectUTXOsAndComputeFeesWithPlatformFeeAndType(
+		utxos, 0, feeRateSatVB, destType, s.platformFeeAddrType, true, s.pfCfg.FeeBPS, s.pfCfg.MinSats, pfEnabled,
 	)
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	minWithdraw := MinWithdrawalSats(s.pfCfg.FeeBPS, s.pfCfg.MinSats, s.pfCfg.Enabled())
+	minWithdraw := MinWithdrawalSats(s.pfCfg.FeeBPS, s.pfCfg.MinSats, pfEnabled)
 	if sendAmt < minWithdraw {
 		return 0, 0, 0, fmt.Errorf("%w: minimum withdrawal is %d sats", ErrInvalidWithdrawal, minWithdraw)
 	}
@@ -266,7 +281,8 @@ func (s *Service) PreparePSBT(ctx context.Context, req PrepareRequest) (reposito
 	if req.FeeRateSatVB > MaxFeeRateSatVB {
 		return repository.WithdrawalRecord{}, fmt.Errorf("%w: fee_rate_sat_vb exceeds maximum (%d)", ErrInvalidWithdrawal, MaxFeeRateSatVB)
 	}
-	minWithdraw := MinWithdrawalSats(s.pfCfg.FeeBPS, s.pfCfg.MinSats, s.pfCfg.Enabled())
+	pfEnabled := s.pfCfg.Enabled() && (s.pfCfg.TreasuryAddress == "" || !strings.EqualFold(strings.TrimSpace(req.DestinationAddress), strings.TrimSpace(s.pfCfg.TreasuryAddress)))
+	minWithdraw := MinWithdrawalSats(s.pfCfg.FeeBPS, s.pfCfg.MinSats, pfEnabled)
 	if !req.SendMax && req.AmountSats < minWithdraw {
 		return repository.WithdrawalRecord{}, fmt.Errorf("%w: minimum withdrawal is %d sats", ErrInvalidWithdrawal, minWithdraw)
 	}
@@ -291,8 +307,8 @@ func (s *Service) PreparePSBT(ctx context.Context, req PrepareRequest) (reposito
 		return repository.WithdrawalRecord{}, ErrInsufficientFunds
 	}
 
-	selected, sendAmt, feeSats, platformFeeSats, changeSats, err := SelectUTXOsAndComputeFeesWithPlatformFee(
-		utxos, req.AmountSats, req.FeeRateSatVB, destType, req.SendMax, s.pfCfg.FeeBPS, s.pfCfg.MinSats, s.pfCfg.Enabled(),
+	selected, sendAmt, feeSats, platformFeeSats, changeSats, err := SelectUTXOsAndComputeFeesWithPlatformFeeAndType(
+		utxos, req.AmountSats, req.FeeRateSatVB, destType, s.platformFeeAddrType, req.SendMax, s.pfCfg.FeeBPS, s.pfCfg.MinSats, pfEnabled,
 	)
 	if err != nil {
 		return repository.WithdrawalRecord{}, err
@@ -308,17 +324,24 @@ func (s *Service) PreparePSBT(ctx context.Context, req PrepareRequest) (reposito
 	var platformFeeIdxPtr *int
 	var platformFeeScript []byte
 	var appliedBPS int
-	if platformFeeSats >= DustThresholdSats && s.pfCfg.Enabled() {
-		addrStr, idx, err := s.repo.AllocatePlatformTreasuryAddress(ctx, s.network, s.pfCfg.TreasuryXpub)
-		if err != nil {
-			return repository.WithdrawalRecord{}, fmt.Errorf("allocate platform treasury address: %w", err)
+	if platformFeeSats >= DustThresholdSats && pfEnabled {
+		var addrStr string
+		if staticAddr := strings.TrimSpace(s.pfCfg.TreasuryAddress); staticAddr != "" {
+			addrStr = staticAddr
+			platformFeeIdxPtr = nil
+		} else {
+			derivedAddr, idx, err := s.repo.AllocatePlatformTreasuryAddress(ctx, s.network, s.pfCfg.TreasuryXpub)
+			if err != nil {
+				return repository.WithdrawalRecord{}, fmt.Errorf("allocate platform treasury address: %w", err)
+			}
+			addrStr = derivedAddr
+			platformFeeIdxPtr = &idx
 		}
 		pfs, _, err := address.ScriptPubKeyForAddress(addrStr, s.network)
 		if err != nil {
 			return repository.WithdrawalRecord{}, err
 		}
 		platformFeeAddr = addrStr
-		platformFeeIdxPtr = &idx
 		platformFeeScript = pfs
 		appliedBPS = s.pfCfg.FeeBPS
 	} else {
@@ -390,13 +413,29 @@ func SelectUTXOsAndComputeFeesWithPlatformFee(
 	minPlatformSats int64,
 	platformEnabled bool,
 ) (selected []repository.SelectedUTXORef, sendAmt int64, feeSats int64, platformFeeSats int64, changeSats int64, err error) {
+	return SelectUTXOsAndComputeFeesWithPlatformFeeAndType(
+		utxos, requestedSats, feeRateSatVB, destType, "p2wpkh", sendMax, feeBPS, minPlatformSats, platformEnabled,
+	)
+}
+
+func SelectUTXOsAndComputeFeesWithPlatformFeeAndType(
+	utxos []repository.SelectedUTXORef,
+	requestedSats int64,
+	feeRateSatVB int,
+	destType string,
+	platformFeeAddrType string,
+	sendMax bool,
+	feeBPS int,
+	minPlatformSats int64,
+	platformEnabled bool,
+) (selected []repository.SelectedUTXORef, sendAmt int64, feeSats int64, platformFeeSats int64, changeSats int64, err error) {
 	if sendMax {
 		var total int64
 		for _, u := range utxos {
 			total += u.AmountSats
 		}
 		if platformEnabled && feeBPS > 0 {
-			feeWithPF := int64(estimateVSize(utxos, destType, true, false)) * int64(feeRateSatVB)
+			feeWithPF := int64(estimateVSizeWithType(utxos, destType, platformFeeAddrType, true, false)) * int64(feeRateSatVB)
 			avail := total - feeWithPF
 			if avail >= DustThresholdSats {
 				candSend := (avail * 10000) / (10000 + int64(feeBPS))
@@ -406,7 +445,7 @@ func SelectUTXOsAndComputeFeesWithPlatformFee(
 				}
 			}
 		}
-		vsize := estimateVSize(utxos, destType, false, false)
+		vsize := estimateVSizeWithType(utxos, destType, platformFeeAddrType, false, false)
 		fee := int64(vsize) * int64(feeRateSatVB)
 		send := total - fee
 		if send < DustThresholdSats {
@@ -423,13 +462,13 @@ func SelectUTXOsAndComputeFeesWithPlatformFee(
 		selected = append(selected, u)
 		acc += u.AmountSats
 
-		feeNoChange := int64(estimateVSize(selected, destType, hasPF, false)) * int64(feeRateSatVB)
+		feeNoChange := int64(estimateVSizeWithType(selected, destType, platformFeeAddrType, hasPF, false)) * int64(feeRateSatVB)
 		if acc < requestedSats+pf+feeNoChange {
 			continue
 		}
 
 		// Try with change output first
-		feeWithChange := int64(estimateVSize(selected, destType, hasPF, true)) * int64(feeRateSatVB)
+		feeWithChange := int64(estimateVSizeWithType(selected, destType, platformFeeAddrType, hasPF, true)) * int64(feeRateSatVB)
 		rem := acc - requestedSats - pf - feeWithChange
 		if rem >= DustThresholdSats {
 			return selected, requestedSats, feeWithChange, pf, rem, nil
@@ -443,6 +482,10 @@ func SelectUTXOsAndComputeFeesWithPlatformFee(
 }
 
 func estimateVSize(inputs []repository.SelectedUTXORef, destType string, hasPlatformFee bool, hasChange bool) int {
+	return estimateVSizeWithType(inputs, destType, "p2wpkh", hasPlatformFee, hasChange)
+}
+
+func estimateVSizeWithType(inputs []repository.SelectedUTXORef, destType string, platformFeeAddrType string, hasPlatformFee bool, hasChange bool) int {
 	// Weight units / 4 rounded up: overhead 42 WU + inputs + outputs
 	wu := 42
 	for _, in := range inputs {
@@ -454,7 +497,7 @@ func estimateVSize(inputs []repository.SelectedUTXORef, destType string, hasPlat
 	}
 	wu += outputWeightUnits(destType)
 	if hasPlatformFee {
-		wu += 124 // P2WPKH platform treasury output (31 vB)
+		wu += outputWeightUnits(platformFeeAddrType)
 	}
 	if hasChange {
 		wu += 124 // P2WPKH change output (31 vB)

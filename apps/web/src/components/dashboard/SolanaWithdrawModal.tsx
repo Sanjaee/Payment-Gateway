@@ -98,17 +98,28 @@ export function SolanaWithdrawModal({
         platform_fee_bps?: number;
         platform_fee_min_lamports?: number;
         min_withdrawal_lamports?: number;
+        spl_platform_fee_enabled?: boolean;
+        spl_platform_fee_bps?: number;
+        spl_platform_fee_min_units?: number;
+        spl_min_withdrawal_units?: number;
         platform_treasury_address?: string;
       }>('/api/v1/solana/blockhash'),
     enabled: open,
     staleTime: 30_000
   });
 
-  const platformFeeEnabled = Boolean(feeInfo?.platform_fee_enabled && feeInfo?.platform_treasury_address);
+  const platformTreasuryAddress = feeInfo?.platform_treasury_address ?? '';
+  const isSelfTreasury =
+    Boolean(platformTreasuryAddress) && destAddress.trim() === platformTreasuryAddress;
+  const platformFeeEnabled = Boolean(feeInfo?.platform_fee_enabled && platformTreasuryAddress && !isSelfTreasury);
   const platformFeeBps = platformFeeEnabled ? (feeInfo?.platform_fee_bps ?? 0) : 0;
   const platformFeeMinLamports = BigInt(feeInfo?.platform_fee_min_lamports ?? 1000);
   const minWithdrawalLamports = BigInt(feeInfo?.min_withdrawal_lamports ?? 1000);
-  const platformTreasuryAddress = feeInfo?.platform_treasury_address ?? '';
+
+  const splFeeEnabled = Boolean(feeInfo?.spl_platform_fee_enabled && platformTreasuryAddress && !isSelfTreasury);
+  const splFeeBps = splFeeEnabled ? (feeInfo?.spl_platform_fee_bps ?? 0) : 0;
+  const splFeeMinUnits = BigInt(feeInfo?.spl_platform_fee_min_units ?? 50000);
+  const minSplWithdrawUnits = BigInt(feeInfo?.spl_min_withdrawal_units ?? Number(MIN_SPL_UNITS));
 
   const seedMatchesActive =
     isUnlocked &&
@@ -150,7 +161,11 @@ export function SolanaWithdrawModal({
     platformFeeEnabled && platformFeeBps > 0
       ? (availAfterNet * BigInt(10000)) / BigInt(10000 + platformFeeBps)
       : availAfterNet;
-  const maxSendUnits = isSPL ? availTokenUnits : maxSendLamports;
+  const maxSendSPLUnits =
+    splFeeEnabled && splFeeBps > 0
+      ? (availTokenUnits * BigInt(10000)) / BigInt(10000 + splFeeBps)
+      : availTokenUnits;
+  const maxSendUnits = isSPL ? maxSendSPLUnits : maxSendLamports;
 
   let parsedUnits = BigInt(0);
   try {
@@ -160,17 +175,22 @@ export function SolanaWithdrawModal({
   } catch {
     parsedUnits = BigInt(0);
   }
-  const platformFeeLamports =
-    !isSPL && platformFeeEnabled && platformFeeBps > 0 && parsedUnits > BigInt(0)
+  const activeFeeEnabled = isSPL ? splFeeEnabled : platformFeeEnabled;
+  const activeFeeBps = isSPL ? splFeeBps : platformFeeBps;
+  const activeFeeMin = isSPL ? splFeeMinUnits : platformFeeMinLamports;
+  const activePlatformFeeUnits =
+    activeFeeEnabled && activeFeeBps > 0 && parsedUnits > BigInt(0)
       ? (() => {
-          const f = (parsedUnits * BigInt(platformFeeBps)) / BigInt(10000);
-          return f >= platformFeeMinLamports ? f : BigInt(0);
+          const f = (parsedUnits * BigInt(activeFeeBps)) / BigInt(10000);
+          return f >= activeFeeMin ? f : BigInt(0);
         })()
       : BigInt(0);
+  const platformFeeLamports = !isSPL ? activePlatformFeeUnits : BigInt(0);
   const totalSpendLamports = !isSPL ? parsedUnits + ESTIMATED_FEE_LAMPORTS + platformFeeLamports : BigInt(0);
+  const totalSpendSPLUnits = isSPL ? parsedUnits + activePlatformFeeUnits : BigInt(0);
   const remainingAfter = isSPL
-    ? parsedUnits > BigInt(0) && availTokenUnits >= parsedUnits
-      ? availTokenUnits - parsedUnits
+    ? parsedUnits > BigInt(0) && availTokenUnits >= totalSpendSPLUnits
+      ? availTokenUnits - totalSpendSPLUnits
       : null
     : parsedUnits > BigInt(0) && availLamports >= totalSpendLamports
       ? availLamports - totalSpendLamports
@@ -202,12 +222,19 @@ export function SolanaWithdrawModal({
     }
 
     if (isSPL) {
-      if (units < MIN_SPL_UNITS) {
-        setErrMsg(`Minimum ${selectedAsset} withdrawal is 0.01 ${selectedAsset}.`);
+      if (units < minSplWithdrawUnits) {
+        setErrMsg(`Minimum ${selectedAsset} withdrawal is ${formatBaseUnits(minSplWithdrawUnits, activeDecimals)} ${selectedAsset}.`);
         return;
       }
-      if (units > availTokenUnits) {
-        setErrMsg(`Insufficient ${selectedAsset} balance.`);
+      const splTxFee =
+        splFeeEnabled && splFeeBps > 0
+          ? (() => {
+              const f = (units * BigInt(splFeeBps)) / BigInt(10000);
+              return f >= splFeeMinUnits ? f : BigInt(0);
+            })()
+          : BigInt(0);
+      if (units + splTxFee > availTokenUnits) {
+        setErrMsg(`Insufficient ${selectedAsset} balance to cover amount and platform fee.`);
         return;
       }
       if (availLamports < ESTIMATED_FEE_LAMPORTS) {
@@ -257,6 +284,9 @@ export function SolanaWithdrawModal({
         platform_fee_enabled?: boolean;
         platform_fee_bps?: number;
         platform_fee_min_lamports?: number;
+        spl_platform_fee_enabled?: boolean;
+        spl_platform_fee_bps?: number;
+        spl_platform_fee_min_units?: number;
         platform_treasury_address?: string;
       }>('/api/v1/solana/blockhash');
 
@@ -267,6 +297,22 @@ export function SolanaWithdrawModal({
       let treasuryDisplay: string | undefined;
 
       if (isSPL) {
+        const liveTreasury = bh.platform_treasury_address ?? '';
+        const liveSplEnabled = Boolean(bh.spl_platform_fee_enabled && liveTreasury && dest !== liveTreasury);
+        const liveSplBps = liveSplEnabled ? (bh.spl_platform_fee_bps ?? 0) : 0;
+        const liveSplMin = BigInt(bh.spl_platform_fee_min_units ?? 50000);
+        const liveSplFeeUnits =
+          liveSplEnabled && liveSplBps > 0
+            ? (() => {
+                const f = (units * BigInt(liveSplBps)) / BigInt(10000);
+                return f >= liveSplMin ? f : BigInt(0);
+              })()
+            : BigInt(0);
+        const splFeeObj =
+          liveSplFeeUnits > BigInt(0) && liveTreasury
+            ? { treasuryAddress: liveTreasury, amountUnits: liveSplFeeUnits }
+            : null;
+
         const signed = signSPLTransferLocally(
           activeSeed,
           {
@@ -278,14 +324,16 @@ export function SolanaWithdrawModal({
             amountUnits: units,
             recentBlockhash: bh.blockhash,
             estimatedFeeLamports: feeLamports,
-            createDestATAIfMissing: true
+            createDestATAIfMissing: true,
+            platformFee: splFeeObj
           },
           {
             toAddress: dest,
             mintAddress: activeMint,
             decimals: activeDecimals,
             amountUnits: units,
-            network: netCfg.id
+            network: netCfg.id,
+            platformFee: splFeeObj
           },
           wallet.derivation_path
         );
@@ -300,8 +348,12 @@ export function SolanaWithdrawModal({
           })
         });
         sentDisplay = formatBaseUnits(units, activeDecimals);
+        platformFeeDisplay =
+          liveSplFeeUnits > BigInt(0) ? formatBaseUnits(liveSplFeeUnits, activeDecimals) : undefined;
+        treasuryDisplay = liveTreasury || undefined;
       } else {
-        const liveFeeEnabled = Boolean(bh.platform_fee_enabled && bh.platform_treasury_address);
+        const liveTreasury = bh.platform_treasury_address ?? '';
+        const liveFeeEnabled = Boolean(bh.platform_fee_enabled && liveTreasury && dest !== liveTreasury);
         const liveFeeBps = liveFeeEnabled ? (bh.platform_fee_bps ?? 0) : 0;
         const liveMinFee = BigInt(bh.platform_fee_min_lamports ?? 1000);
         const liveFeeLamports =
@@ -432,10 +484,10 @@ export function SolanaWithdrawModal({
               <div className="flex items-center justify-between">
                 <span className="text-[var(--fg-muted)]">Platform fee</span>
                 <span>
-                  {completed.platformFee} SOL
-                  {assetFiatStr('SOL', completed.platformFee) && (
+                  {completed.platformFee} {completed.asset}
+                  {assetFiatStr(completed.asset, completed.platformFee) && (
                     <span className="ml-1.5 text-[var(--fg-muted)]">
-                      ≈ {assetFiatStr('SOL', completed.platformFee)}
+                      ≈ {assetFiatStr(completed.asset, completed.platformFee)}
                     </span>
                   )}
                   {completed.treasury && (
@@ -590,7 +642,10 @@ export function SolanaWithdrawModal({
             <div className="text-[11px] text-[var(--fg-muted)] tabular-nums space-y-0.5">
               <div>Estimated network fee: 0.000005 SOL (5,000 lamports)</div>
               {isSPL ? (
-                <div>Min withdrawal: 0.01 {selectedAsset} • Auto-creates recipient ATA if missing</div>
+                <div>
+                  Min withdrawal: {formatBaseUnits(minSplWithdrawUnits, activeDecimals)} {selectedAsset}
+                  {splFeeEnabled && ` • Platform fee: ${(splFeeBps / 100).toFixed(2)}%`}
+                </div>
               ) : (
                 platformFeeEnabled && (
                   <div>
@@ -602,15 +657,15 @@ export function SolanaWithdrawModal({
             </div>
           </div>
 
-          {!isSPL && parsedUnits > BigInt(0) && (
+          {parsedUnits > BigInt(0) && (
             <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3.5 space-y-1.5 text-xs tabular-nums">
               <div className="flex justify-between">
                 <span className="text-[var(--fg-muted)]">Send Amount</span>
                 <span className="font-medium">
-                  {formatSOL(parsedUnits)} SOL
-                  {solFiat(parsedUnits) && (
+                  {formatBaseUnits(parsedUnits, activeDecimals)} {selectedAsset}
+                  {activeUnitFiat(parsedUnits) && (
                     <span className="ml-1.5 font-normal text-[var(--fg-muted)]">
-                      ≈ {solFiat(parsedUnits)}
+                      ≈ {activeUnitFiat(parsedUnits)}
                     </span>
                   )}
                 </span>
@@ -626,17 +681,17 @@ export function SolanaWithdrawModal({
                   )}
                 </span>
               </div>
-              {platformFeeEnabled && (
+              {activeFeeEnabled && (
                 <div className="flex justify-between">
                   <span className="text-[var(--fg-muted)]">
-                    Platform Fee ({(platformFeeBps / 100).toFixed(2)}%)
+                    Platform Fee ({(activeFeeBps / 100).toFixed(2)}%)
                   </span>
                   <div className="text-right">
                     <div>
-                      {formatSOL(platformFeeLamports)} SOL
-                      {platformFeeLamports > BigInt(0) && solFiat(platformFeeLamports) && (
+                      {formatBaseUnits(activePlatformFeeUnits, activeDecimals)} {selectedAsset}
+                      {activePlatformFeeUnits > BigInt(0) && activeUnitFiat(activePlatformFeeUnits) && (
                         <span className="ml-1.5 text-[var(--fg-muted)]">
-                          ≈ {solFiat(platformFeeLamports)}
+                          ≈ {activeUnitFiat(activePlatformFeeUnits)}
                         </span>
                       )}
                     </div>
@@ -650,11 +705,11 @@ export function SolanaWithdrawModal({
               )}
               <div className="flex justify-between border-t border-[var(--border)] pt-1.5 font-semibold">
                 <span>Total Spend</span>
-                <span className="text-violet-400">
-                  {formatSOL(totalSpendLamports)} SOL
-                  {solFiat(totalSpendLamports) && (
+                <span className={selectedAsset === 'USDC' ? 'text-sky-400' : selectedAsset === 'USDT' ? 'text-teal-400' : 'text-violet-400'}>
+                  {formatBaseUnits(isSPL ? totalSpendSPLUnits : totalSpendLamports, activeDecimals)} {selectedAsset}
+                  {activeUnitFiat(isSPL ? totalSpendSPLUnits : totalSpendLamports) && (
                     <span className="ml-1.5 font-normal text-[var(--fg-muted)]">
-                      ≈ {solFiat(totalSpendLamports)}
+                      ≈ {activeUnitFiat(isSPL ? totalSpendSPLUnits : totalSpendLamports)}
                     </span>
                   )}
                 </span>

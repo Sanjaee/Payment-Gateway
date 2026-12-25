@@ -120,6 +120,10 @@ export interface SPLTransferDraft {
   recentBlockhash: string;
   estimatedFeeLamports: bigint;
   createDestATAIfMissing?: boolean;
+  platformFee?: {
+    treasuryAddress: string;
+    amountUnits: bigint;
+  } | null;
 }
 
 /**
@@ -138,9 +142,13 @@ export function buildSPLTransferMessage(draft: SPLTransferDraft): Uint8Array {
   const toAddr = draft.toAddress.trim();
   const mintAddr = draft.mintAddress.trim();
   const includeCreate = draft.createDestATAIfMissing !== false;
+  const feeOwner = draft.platformFee?.treasuryAddress?.trim() ?? '';
+  const feeUnits = draft.platformFee?.amountUnits ?? BigInt(0);
+  const hasPlatformFee = feeUnits > BigInt(0) && feeOwner !== '' && feeOwner !== toAddr;
 
   const sourceATA = deriveAssociatedTokenAddress(fromAddr, mintAddr);
   const destATA = deriveAssociatedTokenAddress(toAddr, mintAddr);
+  const treasuryATA = hasPlatformFee ? deriveAssociatedTokenAddress(feeOwner, mintAddr) : '';
 
   // Strict 4-bucket Solana legacy account key ordering with deduplication.
   const metaMap = new Map<string, { isSigner: boolean; isWritable: boolean }>();
@@ -168,6 +176,17 @@ export function buildSPLTransferMessage(draft: SPLTransferDraft): Uint8Array {
   touch(destATA, false, true);
   touch(fromAddr, true, false); // authority (already writable signer as fee payer)
   touch(TOKEN_PROGRAM_ID, false, false);
+
+  if (hasPlatformFee) {
+    if (includeCreate) {
+      touch(treasuryATA, false, true);
+      touch(feeOwner, false, false);
+      touch(SYSTEM_PROGRAM_ID, false, false);
+      touch(ASSOCIATED_TOKEN_PROGRAM_ID, false, false);
+    } else {
+      touch(treasuryATA, false, true);
+    }
+  }
 
   const writableSigned: string[] = [];
   const readonlySigned: string[] = [];
@@ -244,6 +263,47 @@ export function buildSPLTransferMessage(draft: SPLTransferDraft): Uint8Array {
       transferIxData
     ])
   );
+
+  if (hasPlatformFee) {
+    if (includeCreate) {
+      const createTreasuryData = new Uint8Array([1]);
+      instructions.push(
+        concatBytes([
+          new Uint8Array([keyIndex.get(ASSOCIATED_TOKEN_PROGRAM_ID)!]),
+          encodeCompactU16(6),
+          new Uint8Array([
+            keyIndex.get(fromAddr)!,
+            keyIndex.get(treasuryATA)!,
+            keyIndex.get(feeOwner)!,
+            keyIndex.get(mintAddr)!,
+            keyIndex.get(SYSTEM_PROGRAM_ID)!,
+            keyIndex.get(TOKEN_PROGRAM_ID)!
+          ]),
+          encodeCompactU16(createTreasuryData.length),
+          createTreasuryData
+        ])
+      );
+    }
+    const feeIxData = new Uint8Array(10);
+    feeIxData[0] = 12;
+    const fdv = new DataView(feeIxData.buffer);
+    fdv.setBigUint64(1, feeUnits, true);
+    feeIxData[9] = draft.decimals;
+    instructions.push(
+      concatBytes([
+        new Uint8Array([keyIndex.get(TOKEN_PROGRAM_ID)!]),
+        encodeCompactU16(4),
+        new Uint8Array([
+          keyIndex.get(sourceATA)!,
+          keyIndex.get(mintAddr)!,
+          keyIndex.get(treasuryATA)!,
+          keyIndex.get(fromAddr)!
+        ]),
+        encodeCompactU16(feeIxData.length),
+        feeIxData
+      ])
+    );
+  }
 
   return concatBytes([
     header,

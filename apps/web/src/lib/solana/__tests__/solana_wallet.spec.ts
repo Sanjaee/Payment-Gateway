@@ -220,4 +220,54 @@ describe('Solana non-custodial wallet (SLIP-0010 Ed25519)', () => {
       })
     ).toThrow(/network mismatch/i);
   });
+
+  it('signs atomic SPL Token transfer with platform fee and enforces 10% cap', async () => {
+    const seed = await mnemonicToMasterSeed(TEST_MNEMONIC, '');
+    const sender = deriveSolanaKeypairFromSeed(seed, "m/44'/501'/0'/0'");
+    const dest = '9Cr8imaw1Nb8s9KEzNTbhonPwhAVjdcVEJtaCTWqeSeV';
+    const treasury = 'DyCtWjBwB3rWCzDcaXiRun4o6x43n7XNqrYprd6pYs71';
+    const mint = SOLANA_NETWORKS['mainnet-beta'].usdcMint;
+    const blockhash = '11111111111111111111111111111111';
+    const feeObj = { treasuryAddress: treasury, amountUnits: BigInt(500_000) };
+
+    const draft = {
+      network: 'mainnet-beta' as const,
+      fromAddress: sender.publicAddress,
+      toAddress: dest,
+      mintAddress: mint,
+      decimals: 6,
+      amountUnits: BigInt(100_000_000),
+      recentBlockhash: blockhash,
+      estimatedFeeLamports: BigInt(5000),
+      createDestATAIfMissing: true,
+      platformFee: feeObj
+    };
+
+    const signed = signSPLTransferLocally(seed, draft, {
+      toAddress: dest,
+      mintAddress: mint,
+      decimals: 6,
+      amountUnits: BigInt(100_000_000),
+      network: 'mainnet-beta',
+      platformFee: feeObj
+    });
+    expect(signed.platformFeeUnits).toBe(BigInt(500_000));
+    expect(verifySolanaSignature(buildSPLTransferMessage(draft), signed.signature, sender.publicAddress)).toBe(true);
+
+    const badFee = { treasuryAddress: treasury, amountUnits: BigInt(15_000_000) };
+    expect(() =>
+      signSPLTransferLocally(
+        seed,
+        { ...draft, platformFee: badFee },
+        {
+          toAddress: dest,
+          mintAddress: mint,
+          decimals: 6,
+          amountUnits: BigInt(100_000_000),
+          network: 'mainnet-beta',
+          platformFee: badFee
+        }
+      )
+    ).toThrow(/exceeds 10% safety cap/i);
+  });
 });

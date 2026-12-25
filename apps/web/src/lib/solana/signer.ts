@@ -31,6 +31,7 @@ export interface SignedSPLTxResult {
   mintAddress: string;
   decimals: number;
   amountUnits: bigint;
+  platformFeeUnits: bigint;
   estimatedFeeLamports: bigint;
 }
 
@@ -118,6 +119,7 @@ export function signSPLTransferLocally(
     decimals: number;
     amountUnits: bigint;
     network: SolanaNetwork;
+    platformFee?: { treasuryAddress: string; amountUnits: bigint } | null;
   },
   derivationPath = "m/44'/501'/0'/0'"
 ): SignedSPLTxResult {
@@ -135,6 +137,22 @@ export function signSPLTransferLocally(
   }
   if (draft.amountUnits !== expected.amountUnits || draft.amountUnits <= BigInt(0)) {
     throw new Error('SPL transfer amount mismatch before signing');
+  }
+  const draftFee = draft.platformFee ?? null;
+  const expFee = expected.platformFee ?? null;
+  if (Boolean(draftFee && draftFee.amountUnits > BigInt(0)) !== Boolean(expFee && expFee.amountUnits > BigInt(0))) {
+    throw new Error('SPL platform fee presence mismatch before signing');
+  }
+  if (draftFee && expFee && draftFee.amountUnits > BigInt(0)) {
+    if (draftFee.treasuryAddress.trim() !== expFee.treasuryAddress.trim()) {
+      throw new Error('SPL platform fee treasury address mismatch before signing');
+    }
+    if (draftFee.amountUnits !== expFee.amountUnits) {
+      throw new Error('SPL platform fee amount mismatch before signing');
+    }
+    if (draftFee.amountUnits * BigInt(10000) > draft.amountUnits * BigInt(1000)) {
+      throw new Error('SPL platform fee exceeds 10% safety cap');
+    }
   }
 
   const kp = deriveSolanaKeypairFromSeed(masterSeed, derivationPath);
@@ -154,6 +172,7 @@ export function signSPLTransferLocally(
       mintAddress: draft.mintAddress.trim(),
       decimals: draft.decimals,
       amountUnits: draft.amountUnits,
+      platformFeeUnits: draftFee?.amountUnits ?? BigInt(0),
       estimatedFeeLamports: draft.estimatedFeeLamports
     };
   } finally {

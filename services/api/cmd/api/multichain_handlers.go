@@ -452,18 +452,24 @@ func (s *Server) handleSolanaLatestBlockhash(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	enabled := s.cfg.SolPlatformFeeEnabled()
+	splEnabled := s.cfg.SolSPLPlatformFeeEnabled()
 	minWithdraw := solana.MinWithdrawalLamports(s.cfg.SolPlatformFeeBPS, s.cfg.SolPlatformFeeMinLamports, enabled)
+	minSPLWithdraw := solana.MinSPLWithdrawalUnits(s.cfg.SolSPLPlatformFeeBPS, s.cfg.SolSPLPlatformFeeMinUnits, splEnabled)
 	resp := map[string]any{
-		"network":                   s.cfg.SolNetwork,
-		"blockhash":                 bh.Blockhash,
-		"last_valid_block_height":   bh.LastValidBlockHeight,
-		"estimated_fee_lamports":    5000,
-		"platform_fee_enabled":      enabled,
-		"platform_fee_bps":          s.cfg.SolPlatformFeeBPS,
-		"platform_fee_min_lamports": s.cfg.SolPlatformFeeMinLamports,
-		"min_withdrawal_lamports":   minWithdraw,
+		"network":                    s.cfg.SolNetwork,
+		"blockhash":                  bh.Blockhash,
+		"last_valid_block_height":    bh.LastValidBlockHeight,
+		"estimated_fee_lamports":     5000,
+		"platform_fee_enabled":       enabled,
+		"platform_fee_bps":           s.cfg.SolPlatformFeeBPS,
+		"platform_fee_min_lamports":  s.cfg.SolPlatformFeeMinLamports,
+		"min_withdrawal_lamports":    minWithdraw,
+		"spl_platform_fee_enabled":   splEnabled,
+		"spl_platform_fee_bps":       s.cfg.SolSPLPlatformFeeBPS,
+		"spl_platform_fee_min_units": s.cfg.SolSPLPlatformFeeMinUnits,
+		"spl_min_withdrawal_units":   minSPLWithdraw,
 	}
-	if enabled {
+	if enabled || splEnabled {
 		resp["platform_treasury_address"] = s.cfg.SolPlatformTreasuryAddress
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -513,11 +519,14 @@ func (s *Server) handleSolanaBroadcast(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "unsupported_asset", asset+" is not configured for this Solana network")
 			return
 		}
-		if req.AmountUnits < 10_000 {
-			writeError(w, http.StatusBadRequest, "min_withdrawal_not_met", fmt.Sprintf("Minimum %s withdrawal is 0.01 %s", asset, asset))
+		splFeeEnabled := s.cfg.SolSPLPlatformFeeEnabled() && !strings.EqualFold(dest, s.cfg.SolPlatformTreasuryAddress)
+		minSPL := solana.MinSPLWithdrawalUnits(s.cfg.SolSPLPlatformFeeBPS, s.cfg.SolSPLPlatformFeeMinUnits, splFeeEnabled)
+		if req.AmountUnits < minSPL {
+			writeError(w, http.StatusBadRequest, "min_withdrawal_not_met", fmt.Sprintf("Minimum %s withdrawal is %s %s", asset, solana.FormatBaseUnits(minSPL, decimals), asset))
 			return
 		}
-		if _, vErr := solana.VerifySignedSPLWithdrawalTx(rawBytes, dest, mint, uint8(decimals), req.AmountUnits); vErr != nil {
+		expectedSPLFee := solana.ComputeSPLPlatformFeeUnits(req.AmountUnits, s.cfg.SolSPLPlatformFeeBPS, s.cfg.SolSPLPlatformFeeMinUnits, splFeeEnabled)
+		if _, vErr := solana.VerifySignedSPLWithdrawalTxWithFee(rawBytes, dest, mint, uint8(decimals), req.AmountUnits, s.cfg.SolPlatformTreasuryAddress, expectedSPLFee); vErr != nil {
 			writeError(w, http.StatusBadRequest, "spl_tx_verification_failed", vErr.Error())
 			return
 		}
@@ -525,6 +534,24 @@ func (s *Server) handleSolanaBroadcast(w http.ResponseWriter, r *http.Request) {
 		if bErr != nil {
 			writeError(w, http.StatusBadGateway, "broadcast_failed", bErr.Error())
 			return
+		}
+		var pubID string
+		if expectedSPLFee > 0 {
+			var rnd [10]byte
+			_, _ = rand.Read(rnd[:])
+			pubID = "swd_" + hex.EncodeToString(rnd[:])
+			_ = s.repo.InsertSolanaPlatformFeeRecord(r.Context(), repository.SolanaPlatformFeeInput{
+				Network:                  s.cfg.SolNetwork,
+				WithdrawalPublicID:       pubID,
+				MerchantID:               u.MerchantID,
+				Asset:                    asset,
+				TokenMint:                mint,
+				FeeBPS:                   s.cfg.SolSPLPlatformFeeBPS,
+				WithdrawalAmountLamports: req.AmountUnits,
+				FeeLamports:              expectedSPLFee,
+				TreasuryAddress:          s.cfg.SolPlatformTreasuryAddress,
+				TxID:                     sig,
+			})
 		}
 		amtDisplay := solana.FormatBaseUnits(req.AmountUnits, decimals)
 		_ = s.repo.InsertAudit(r.Context(), repository.AuditLogInput{
@@ -538,7 +565,7 @@ func (s *Server) handleSolanaBroadcast(w http.ResponseWriter, r *http.Request) {
 			ResourceID:   sig,
 			IPAddress:    s.clientIPString(r),
 			UserAgent:    r.UserAgent(),
-			Metadata:     map[string]any{"sol_network": s.cfg.SolNetwork, "asset": asset, "token_mint": mint, "amount_units": req.AmountUnits, "to_address": dest},
+			Metadata:     map[string]any{"sol_network": s.cfg.SolNetwork, "asset": asset, "token_mint": mint, "amount_units": req.AmountUnits, "platform_fee_units": expectedSPLFee, "to_address": dest},
 		})
 		if solWallet, wErr := s.repo.GetActiveSolanaWalletForMerchant(r.Context(), u.MerchantID, s.cfg.SolNetwork); wErr == nil {
 			_ = s.repo.UpsertSolanaWalletTransaction(r.Context(), repository.SolanaWalletTxInput{
@@ -565,20 +592,23 @@ func (s *Server) handleSolanaBroadcast(w http.ResponseWriter, r *http.Request) {
 			"merchant_id": u.MerchantID.String(),
 			"timestamp":   time.Now().UTC().Format(time.RFC3339),
 			"data": map[string]any{
-				"signature":      sig,
-				"asset":          asset,
-				"token_mint":     mint,
-				"direction":      "outgoing",
-				"amount_units":   req.AmountUnits,
-				"amount_display": amtDisplay,
-				"to_address":     dest,
+				"signature":          sig,
+				"asset":              asset,
+				"token_mint":         mint,
+				"direction":          "outgoing",
+				"amount_units":       req.AmountUnits,
+				"platform_fee_units": expectedSPLFee,
+				"amount_display":     amtDisplay,
+				"to_address":         dest,
 			},
 		})
 		writeJSON(w, http.StatusOK, map[string]any{
-			"signature":  sig,
-			"network":    s.cfg.SolNetwork,
-			"asset":      asset,
-			"token_mint": mint,
+			"signature":            sig,
+			"network":              s.cfg.SolNetwork,
+			"asset":                asset,
+			"token_mint":           mint,
+			"platform_fee_units":   expectedSPLFee,
+			"withdrawal_public_id": pubID,
 		})
 		return
 	}
@@ -590,7 +620,7 @@ func (s *Server) handleSolanaBroadcast(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_amount", "Withdrawal amount must be positive")
 		return
 	}
-	feeEnabled := s.cfg.SolPlatformFeeEnabled()
+	feeEnabled := s.cfg.SolPlatformFeeEnabled() && !strings.EqualFold(dest, s.cfg.SolPlatformTreasuryAddress)
 	minWithdraw := solana.MinWithdrawalLamports(s.cfg.SolPlatformFeeBPS, s.cfg.SolPlatformFeeMinLamports, feeEnabled)
 	if req.Lamports < minWithdraw {
 		writeError(w, http.StatusBadRequest, "min_withdrawal_not_met", fmt.Sprintf("Minimum SOL withdrawal is %s SOL (%d lamports)", solana.FormatBaseUnits(minWithdraw, 9), minWithdraw))

@@ -191,81 +191,134 @@ func EncodeSignedEIP1559TxForTest(chainID int64, nonce, maxPriorityFee, maxFee, 
 	return "0x" + hex.EncodeToString(raw), nil
 }
 
+// DefaultMinPlatformFeeWei is 0.0001 HYPE (10^14 wei).
+var DefaultMinPlatformFeeWei = big.NewInt(100_000_000_000_000)
+
+// ComputePlatformFeeWei computes the integer wei platform fee using exact big.Int arithmetic.
+func ComputePlatformFeeWei(amountWei *big.Int, feeBPS int, minWei *big.Int, enabled bool) *big.Int {
+	if !enabled || feeBPS <= 0 || amountWei == nil || amountWei.Sign() <= 0 {
+		return big.NewInt(0)
+	}
+	floor := new(big.Int).Set(DefaultMinPlatformFeeWei)
+	if minWei != nil && minWei.Sign() > 0 {
+		floor = new(big.Int).Set(minWei)
+	}
+	fee := new(big.Int).Mul(amountWei, big.NewInt(int64(feeBPS)))
+	fee.Div(fee, big.NewInt(10_000))
+	if fee.Cmp(floor) < 0 {
+		return big.NewInt(0)
+	}
+	return fee
+}
+
+// MinWithdrawalWei returns the minimum HYPE withdrawal (in wei) required so the platform fee
+// meets minWei when platform fees are enabled.
+func MinWithdrawalWei(feeBPS int, minWei *big.Int, enabled bool) *big.Int {
+	floor := new(big.Int).Set(DefaultMinPlatformFeeWei)
+	if !enabled || feeBPS <= 0 {
+		return floor
+	}
+	if minWei != nil && minWei.Sign() > 0 {
+		floor = new(big.Int).Set(minWei)
+	}
+	num := new(big.Int).Mul(floor, big.NewInt(10_000))
+	den := big.NewInt(int64(feeBPS))
+	num.Add(num, new(big.Int).Sub(den, big.NewInt(1)))
+	minAmt := num.Div(num, den)
+	if minAmt.Cmp(DefaultMinPlatformFeeWei) < 0 {
+		return new(big.Int).Set(DefaultMinPlatformFeeWei)
+	}
+	return minAmt
+}
+
 // VerifySignedEVMWithdrawalTx strictly decodes and cryptographically verifies a signed
 // EIP-1559 (Type-2) native HYPE withdrawal transaction, returning normalized (fromAddr, txHash).
 func VerifySignedEVMWithdrawalTx(rawHex string, expectedChainID int64, expectedTo string, expectedValueWei *big.Int) (string, string, error) {
+	fromAddr, txHash, _, _, err := VerifySignedEVMWithdrawalTxDetailed(rawHex, expectedChainID, expectedTo, expectedValueWei)
+	return fromAddr, txHash, err
+}
+
+// VerifySignedEVMWithdrawalTxDetailed verifies an EIP-1559 (Type-2) native HYPE transfer and
+// also returns its verified nonce and maximum gas cost (maxFeePerGas * gasLimit).
+func VerifySignedEVMWithdrawalTxDetailed(rawHex string, expectedChainID int64, expectedTo string, expectedValueWei *big.Int) (string, string, uint64, *big.Int, error) {
 	cleaned := strings.TrimSpace(rawHex)
 	cleaned = strings.TrimPrefix(strings.TrimPrefix(cleaned, "0x"), "0X")
 	if len(cleaned) < 20 || len(cleaned) > 4096 {
-		return "", "", errors.New("invalid raw EVM transaction hex length")
+		return "", "", 0, nil, errors.New("invalid raw EVM transaction hex length")
 	}
 	raw, err := hex.DecodeString(cleaned)
 	if err != nil {
-		return "", "", errors.New("invalid raw EVM transaction hex encoding")
+		return "", "", 0, nil, errors.New("invalid raw EVM transaction hex encoding")
 	}
 	if len(raw) < 2 || raw[0] != 0x02 {
-		return "", "", errors.New("only EIP-1559 (type 0x02) transactions are accepted")
+		return "", "", 0, nil, errors.New("only EIP-1559 (type 0x02) transactions are accepted")
 	}
 	item, consumed, err := rlpDecode(raw[1:])
 	if err != nil {
-		return "", "", fmt.Errorf("invalid RLP payload: %w", err)
+		return "", "", 0, nil, fmt.Errorf("invalid RLP payload: %w", err)
 	}
 	if consumed != len(raw)-1 {
-		return "", "", errors.New("unexpected trailing bytes in EVM transaction")
+		return "", "", 0, nil, errors.New("unexpected trailing bytes in EVM transaction")
 	}
 	if !item.isList || len(item.list) != 12 {
-		return "", "", errors.New("expected 12 fields in EIP-1559 transaction")
+		return "", "", 0, nil, errors.New("expected 12 fields in EIP-1559 transaction")
 	}
 	f := item.list
 	for _, idx := range []int{0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11} {
 		if f[idx].isList {
-			return "", "", fmt.Errorf("unexpected list at tx field %d", idx)
+			return "", "", 0, nil, fmt.Errorf("unexpected list at tx field %d", idx)
 		}
 	}
 	if !f[8].isList || len(f[8].list) != 0 {
-		return "", "", errors.New("accessList must be empty on native transfer")
+		return "", "", 0, nil, errors.New("accessList must be empty on native transfer")
 	}
 	chainID := rlpBytesToBigInt(f[0].bytes)
 	if chainID.Cmp(big.NewInt(expectedChainID)) != 0 {
-		return "", "", fmt.Errorf("chain ID mismatch: got %s want %d", chainID.String(), expectedChainID)
+		return "", "", 0, nil, fmt.Errorf("chain ID mismatch: got %s want %d", chainID.String(), expectedChainID)
 	}
+	nonceBig := rlpBytesToBigInt(f[1].bytes)
+	if !nonceBig.IsUint64() {
+		return "", "", 0, nil, errors.New("nonce exceeds uint64 range")
+	}
+	maxFeePerGas := rlpBytesToBigInt(f[3].bytes)
 	gasLimit := rlpBytesToBigInt(f[4].bytes)
 	if gasLimit.Cmp(big.NewInt(21_000)) < 0 || gasLimit.Cmp(big.NewInt(100_000)) > 0 {
-		return "", "", fmt.Errorf("unexpected gas limit %s", gasLimit.String())
+		return "", "", 0, nil, fmt.Errorf("unexpected gas limit %s", gasLimit.String())
 	}
+	maxFeeCostWei := new(big.Int).Mul(maxFeePerGas, gasLimit)
 	if len(f[5].bytes) != 20 {
-		return "", "", errors.New("destination address must be 20 bytes")
+		return "", "", 0, nil, errors.New("destination address must be 20 bytes")
 	}
 	wantToBytes, err := DecodeAddressBytes(expectedTo)
 	if err != nil {
-		return "", "", err
+		return "", "", 0, nil, err
 	}
 	if !bytes.Equal(f[5].bytes, wantToBytes) {
-		return "", "", errors.New("destination address mismatch in signed EVM transaction")
+		return "", "", 0, nil, errors.New("destination address mismatch in signed EVM transaction")
 	}
 	valueWei := rlpBytesToBigInt(f[6].bytes)
 	if expectedValueWei == nil || expectedValueWei.Sign() <= 0 || valueWei.Cmp(expectedValueWei) != 0 {
-		return "", "", fmt.Errorf("transfer value mismatch: got %s want %s", valueWei.String(), expectedValueWei.String())
+		return "", "", 0, nil, fmt.Errorf("transfer value mismatch: got %s want %s", valueWei.String(), expectedValueWei.String())
 	}
 	if len(f[7].bytes) != 0 {
-		return "", "", errors.New("native HYPE withdrawal must have empty calldata")
+		return "", "", 0, nil, errors.New("native HYPE withdrawal must have empty calldata")
 	}
 
 	yParityBig := rlpBytesToBigInt(f[9].bytes)
 	if !yParityBig.IsUint64() || yParityBig.Uint64() > 1 {
-		return "", "", errors.New("invalid yParity in EIP-1559 signature")
+		return "", "", 0, nil, errors.New("invalid yParity in EIP-1559 signature")
 	}
 	yParity := byte(yParityBig.Uint64())
 
 	rVal := rlpBytesToBigInt(f[10].bytes)
 	sVal := rlpBytesToBigInt(f[11].bytes)
 	if rVal.Sign() <= 0 || sVal.Sign() <= 0 || len(f[10].bytes) > 32 || len(f[11].bytes) > 32 {
-		return "", "", errors.New("invalid r/s signature scalar")
+		return "", "", 0, nil, errors.New("invalid r/s signature scalar")
 	}
 	// Reject malleable high-S signatures (EIP-2).
 	halfN := new(big.Int).Rsh(btcec.S256().N, 1)
 	if sVal.Cmp(halfN) > 0 {
-		return "", "", errors.New("non-canonical high-S signature rejected")
+		return "", "", 0, nil, errors.New("non-canonical high-S signature rejected")
 	}
 
 	unsigned := rlpItem{isList: true, list: f[:9]}
@@ -281,7 +334,7 @@ func VerifySignedEVMWithdrawalTx(rawHex string, expectedChainID int64, expectedT
 
 	pub, _, err := ecdsa.RecoverCompact(compact[:], sighash[:])
 	if err != nil {
-		return "", "", fmt.Errorf("failed to recover EVM signer: %w", err)
+		return "", "", 0, nil, fmt.Errorf("failed to recover EVM signer: %w", err)
 	}
 	uncompressed := pub.SerializeUncompressed() // 65 bytes: 0x04 || X || Y
 	addrHash := LegacyKeccak256(uncompressed[1:])
@@ -289,5 +342,5 @@ func VerifySignedEVMWithdrawalTx(rawHex string, expectedChainID int64, expectedT
 
 	txHashBytes := LegacyKeccak256(raw)
 	txHash := "0x" + hex.EncodeToString(txHashBytes[:])
-	return fromAddr, txHash, nil
+	return fromAddr, txHash, nonceBig.Uint64(), maxFeeCostWei, nil
 }

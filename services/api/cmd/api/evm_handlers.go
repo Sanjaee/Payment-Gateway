@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -226,7 +228,13 @@ func (s *Server) handleHyperEVMFeeParams(w http.ResponseWriter, r *http.Request)
 	}
 	gasLimit := uint64(21_000)
 	estFee := new(big.Int).Mul(maxFee, big.NewInt(int64(gasLimit)))
-	writeJSON(w, http.StatusOK, map[string]any{
+	feeEnabled := s.cfg.HypePlatformFeeEnabled()
+	minFeeWei, ok := new(big.Int).SetString(s.cfg.HypePlatformFeeMinWei, 10)
+	if !ok || minFeeWei.Sign() <= 0 {
+		minFeeWei = new(big.Int).Set(evm.DefaultMinPlatformFeeWei)
+	}
+	minWithdrawWei := evm.MinWithdrawalWei(s.cfg.HypePlatformFeeBPS, minFeeWei, feeEnabled)
+	resp := map[string]any{
 		"network":                      s.cfg.HypeNetwork,
 		"chain_id":                     chainID,
 		"nonce":                        nonce,
@@ -235,7 +243,15 @@ func (s *Server) handleHyperEVMFeeParams(w http.ResponseWriter, r *http.Request)
 		"max_priority_fee_per_gas_wei": tip.String(),
 		"estimated_fee_wei":            estFee.String(),
 		"estimated_fee_hype":           evm.FormatWei(estFee, 9),
-	})
+		"platform_fee_enabled":         feeEnabled,
+		"platform_fee_bps":             s.cfg.HypePlatformFeeBPS,
+		"platform_fee_min_wei":         minFeeWei.String(),
+		"min_withdrawal_wei":           minWithdrawWei.String(),
+	}
+	if feeEnabled {
+		resp["platform_treasury_address"] = s.cfg.HypePlatformTreasuryAddress
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleHyperEVMBroadcast(w http.ResponseWriter, r *http.Request) {
@@ -245,9 +261,11 @@ func (s *Server) handleHyperEVMBroadcast(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req struct {
-		RawTxHex  string `json:"raw_tx_hex"`
-		To        string `json:"to_address"`
-		AmountWei string `json:"amount_wei"`
+		RawTxHex       string `json:"raw_tx_hex"`
+		FeeRawTxHex    string `json:"fee_raw_tx_hex"`
+		To             string `json:"to_address"`
+		AmountWei      string `json:"amount_wei"`
+		PlatformFeeWei string `json:"platform_fee_wei"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "Invalid request body")
@@ -263,8 +281,20 @@ func (s *Server) handleHyperEVMBroadcast(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "invalid_amount", "amount_wei must be a positive integer")
 		return
 	}
+	feeEnabled := s.cfg.HypePlatformFeeEnabled() && !strings.EqualFold(dest, s.cfg.HypePlatformTreasuryAddress)
+	minFeeWei, ok := new(big.Int).SetString(s.cfg.HypePlatformFeeMinWei, 10)
+	if !ok || minFeeWei.Sign() <= 0 {
+		minFeeWei = new(big.Int).Set(evm.DefaultMinPlatformFeeWei)
+	}
+	minWithdrawWei := evm.MinWithdrawalWei(s.cfg.HypePlatformFeeBPS, minFeeWei, feeEnabled)
+	if valWei.Cmp(minWithdrawWei) < 0 {
+		writeError(w, http.StatusBadRequest, "min_withdrawal_not_met", fmt.Sprintf("Minimum HYPE withdrawal is %s HYPE", evm.FormatWei(minWithdrawWei, 9)))
+		return
+	}
+	expectedFeeWei := evm.ComputePlatformFeeWei(valWei, s.cfg.HypePlatformFeeBPS, minFeeWei, feeEnabled)
+
 	chainID, _ := evm.ChainIDForNetwork(s.cfg.HypeNetwork)
-	fromAddr, txHash, vErr := evm.VerifySignedEVMWithdrawalTx(req.RawTxHex, chainID, dest, valWei)
+	fromAddr, txHash, nonce1, gasCost1, vErr := evm.VerifySignedEVMWithdrawalTxDetailed(req.RawTxHex, chainID, dest, valWei)
 	if vErr != nil {
 		writeError(w, http.StatusBadRequest, "evm_tx_verification_failed", vErr.Error())
 		return
@@ -280,6 +310,37 @@ func (s *Server) handleHyperEVMBroadcast(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	var feeTxHash string
+	if expectedFeeWei.Sign() > 0 {
+		if strings.TrimSpace(req.FeeRawTxHex) == "" {
+			writeError(w, http.StatusBadRequest, "platform_fee_tx_required", "Signed platform fee transaction is required")
+			return
+		}
+		from2, h2, nonce2, gasCost2, fErr := evm.VerifySignedEVMWithdrawalTxDetailed(req.FeeRawTxHex, chainID, s.cfg.HypePlatformTreasuryAddress, expectedFeeWei)
+		if fErr != nil {
+			writeError(w, http.StatusBadRequest, "platform_fee_mismatch", fErr.Error())
+			return
+		}
+		if !strings.EqualFold(from2, fromAddr) {
+			writeError(w, http.StatusForbidden, "signer_mismatch", "Platform fee transaction sender does not match withdrawal signer")
+			return
+		}
+		if nonce2 != nonce1+1 {
+			writeError(w, http.StatusBadRequest, "invalid_fee_nonce", fmt.Sprintf("Platform fee tx nonce must be %d (got %d)", nonce1+1, nonce2))
+			return
+		}
+		if liveBal, bErr := s.hypeMgr.GetBalance(r.Context(), wallet.PublicAddress); bErr == nil && liveBal != nil {
+			totalNeeded := new(big.Int).Add(valWei, expectedFeeWei)
+			totalNeeded.Add(totalNeeded, gasCost1)
+			totalNeeded.Add(totalNeeded, gasCost2)
+			if liveBal.Cmp(totalNeeded) < 0 {
+				writeError(w, http.StatusBadRequest, "insufficient_balance", "Insufficient HYPE balance to cover withdrawal, platform fee, and gas for both transactions")
+				return
+			}
+		}
+		feeTxHash = h2
+	}
+
 	broadcastHash, bErr := s.hypeMgr.SendRawTransaction(r.Context(), req.RawTxHex)
 	if bErr != nil {
 		writeError(w, http.StatusBadGateway, "broadcast_failed", bErr.Error())
@@ -288,7 +349,32 @@ func (s *Server) handleHyperEVMBroadcast(w http.ResponseWriter, r *http.Request)
 	if broadcastHash == "" {
 		broadcastHash = txHash
 	}
+
+	var pubID string
+	if expectedFeeWei.Sign() > 0 {
+		var rnd [10]byte
+		_, _ = rand.Read(rnd[:])
+		pubID = "hwd_" + hex.EncodeToString(rnd[:])
+		if bFeeHash, bfErr := s.hypeMgr.SendRawTransaction(r.Context(), req.FeeRawTxHex); bfErr == nil && bFeeHash != "" {
+			feeTxHash = bFeeHash
+		}
+		_ = s.repo.InsertEVMPlatformFeeRecord(r.Context(), repository.EVMPlatformFeeInput{
+			Chain:               "hyperevm",
+			Network:             s.cfg.HypeNetwork,
+			WithdrawalPublicID:  pubID,
+			MerchantID:          u.MerchantID,
+			Asset:               "HYPE",
+			FeeBPS:              s.cfg.HypePlatformFeeBPS,
+			WithdrawalAmountWei: valWei.String(),
+			FeeWei:              expectedFeeWei.String(),
+			TreasuryAddress:     s.cfg.HypePlatformTreasuryAddress,
+			TxHash:              broadcastHash,
+			FeeTxHash:           feeTxHash,
+		})
+	}
+
 	amtDisplay := evm.FormatWei(valWei, 9)
+	feeDisplay := evm.FormatWei(expectedFeeWei, 9)
 	_ = s.repo.InsertAudit(r.Context(), repository.AuditLogInput{
 		UserID:       &u.UserID,
 		MerchantID:   &u.MerchantID,
@@ -300,7 +386,7 @@ func (s *Server) handleHyperEVMBroadcast(w http.ResponseWriter, r *http.Request)
 		ResourceID:   broadcastHash,
 		IPAddress:    s.clientIPString(r),
 		UserAgent:    r.UserAgent(),
-		Metadata:     map[string]any{"hype_network": s.cfg.HypeNetwork, "chain_id": chainID, "amount_wei": valWei.String(), "to_address": evm.ToChecksumAddress(dest)},
+		Metadata:     map[string]any{"hype_network": s.cfg.HypeNetwork, "chain_id": chainID, "amount_wei": valWei.String(), "platform_fee_wei": expectedFeeWei.String(), "fee_tx_hash": feeTxHash, "to_address": evm.ToChecksumAddress(dest)},
 	})
 	_ = s.repo.UpsertEVMWalletTransaction(r.Context(), repository.EVMWalletTxInput{
 		MerchantID:          u.MerchantID,
@@ -325,19 +411,25 @@ func (s *Server) handleHyperEVMBroadcast(w http.ResponseWriter, r *http.Request)
 		"merchant_id": u.MerchantID.String(),
 		"timestamp":   time.Now().UTC().Format(time.RFC3339),
 		"data": map[string]any{
-			"tx_hash":        broadcastHash,
-			"asset":          "HYPE",
-			"direction":      "outgoing",
-			"amount_wei":     valWei.String(),
-			"amount_display": amtDisplay,
-			"to_address":     evm.ToChecksumAddress(dest),
+			"tx_hash":          broadcastHash,
+			"fee_tx_hash":      feeTxHash,
+			"asset":            "HYPE",
+			"direction":        "outgoing",
+			"amount_wei":       valWei.String(),
+			"platform_fee_wei": expectedFeeWei.String(),
+			"amount_display":   amtDisplay,
+			"to_address":       evm.ToChecksumAddress(dest),
 		},
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"tx_hash":      broadcastHash,
-		"network":      s.cfg.HypeNetwork,
-		"chain_id":     chainID,
-		"explorer_url": evm.ExplorerTxURL(broadcastHash, s.cfg.HypeNetwork),
+		"tx_hash":              broadcastHash,
+		"fee_tx_hash":          feeTxHash,
+		"platform_fee_wei":     expectedFeeWei.String(),
+		"platform_fee_hype":    feeDisplay,
+		"withdrawal_public_id": pubID,
+		"network":              s.cfg.HypeNetwork,
+		"chain_id":             chainID,
+		"explorer_url":         evm.ExplorerTxURL(broadcastHash, s.cfg.HypeNetwork),
 	})
 }
 

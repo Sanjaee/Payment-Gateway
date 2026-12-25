@@ -60,4 +60,41 @@ func TestVerifySignedEVMWithdrawalTx(t *testing.T) {
 	if _, _, err := VerifySignedEVMWithdrawalTx(rawHex, HyperEVMTestnetChainID, to, wrongVal); err == nil {
 		t.Fatal("expected error for wrong value")
 	}
+
+	// Detailed verifier extracts nonce and max gas cost
+	_, _, nonce, gasCost, err := VerifySignedEVMWithdrawalTxDetailed(rawHex, HyperEVMTestnetChainID, to, valueWei)
+	if err != nil {
+		t.Fatalf("expected valid detailed verify, got %v", err)
+	}
+	if nonce != 0 {
+		t.Fatalf("unexpected nonce: got %d want 0", nonce)
+	}
+	wantGas := big.NewInt(21_000_000_000_000)
+	if gasCost.Cmp(wantGas) != 0 {
+		t.Fatalf("unexpected max gas cost: got %s want %s", gasCost.String(), wantGas.String())
+	}
+}
+
+func TestHyperEVMPlatformFeeMath(t *testing.T) {
+	oneHype, _ := AmountToWei("1.0")
+	minFee := big.NewInt(100_000_000_000_000) // 0.0001 HYPE
+
+	fee := ComputePlatformFeeWei(oneHype, 75, minFee, true)
+	want := big.NewInt(7_500_000_000_000_000) // 0.0075 HYPE
+	if fee.Cmp(want) != 0 {
+		t.Fatalf("0.75%% fee mismatch: got %s want %s", fee.String(), want.String())
+	}
+
+	tiny, _ := AmountToWei("0.001")
+	if ComputePlatformFeeWei(tiny, 75, minFee, true).Sign() != 0 {
+		t.Fatal("expected zero fee below min floor")
+	}
+	if ComputePlatformFeeWei(oneHype, 75, minFee, false).Sign() != 0 {
+		t.Fatal("expected zero fee when disabled")
+	}
+
+	minWd := MinWithdrawalWei(75, minFee, true)
+	if ComputePlatformFeeWei(minWd, 75, minFee, true).Cmp(minFee) < 0 {
+		t.Fatalf("min withdrawal %s should satisfy minFee %s", minWd.String(), minFee.String())
+	}
 }

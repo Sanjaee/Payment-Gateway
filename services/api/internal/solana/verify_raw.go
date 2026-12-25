@@ -7,7 +7,41 @@ import (
 	"strings"
 )
 
-const DefaultMinPlatformFeeLamports int64 = 1000
+const (
+	DefaultMinPlatformFeeLamports int64 = 1000
+	DefaultMinSPLWithdrawalUnits  int64 = 10_000 // 0.01 USDC / USDT (6 decimals)
+)
+
+// ComputeSPLPlatformFeeUnits computes the integer SPL token base-unit platform fee.
+func ComputeSPLPlatformFeeUnits(amountUnits int64, feeBPS int, minUnits int64, enabled bool) int64 {
+	if !enabled || feeBPS <= 0 || amountUnits <= 0 {
+		return 0
+	}
+	if minUnits < 1000 {
+		minUnits = 1000
+	}
+	fee := (amountUnits * int64(feeBPS)) / 10000
+	if fee < minUnits {
+		return 0
+	}
+	return fee
+}
+
+// MinSPLWithdrawalUnits returns the minimum SPL withdrawal amount (base units)
+// required so the fee meets minUnits when SPL platform fees are enabled.
+func MinSPLWithdrawalUnits(feeBPS int, minUnits int64, enabled bool) int64 {
+	if !enabled || feeBPS <= 0 {
+		return DefaultMinSPLWithdrawalUnits
+	}
+	if minUnits < 1000 {
+		minUnits = 1000
+	}
+	minAmt := (minUnits*10000 + int64(feeBPS) - 1) / int64(feeBPS)
+	if minAmt < DefaultMinSPLWithdrawalUnits {
+		return DefaultMinSPLWithdrawalUnits
+	}
+	return minAmt
+}
 
 var ErrPlatformFeeMismatch = errors.New("solana transaction platform fee output verification failed")
 
@@ -214,8 +248,17 @@ func VerifySignedSOLWithdrawalTx(rawTx []byte, expectedTo string, expectedAmount
 // instruction sending exact expectedAmount with expectedDecimals to expectedTo's canonical ATA.
 // Returns the verified authority (sender owner) address.
 func VerifySignedSPLWithdrawalTx(rawTx []byte, expectedTo, expectedMint string, expectedDecimals uint8, expectedAmount int64) (string, error) {
+	return VerifySignedSPLWithdrawalTxWithFee(rawTx, expectedTo, expectedMint, expectedDecimals, expectedAmount, "", 0)
+}
+
+// VerifySignedSPLWithdrawalTxWithFee strictly decodes a signed legacy Solana transaction and
+// verifies exact TransferChecked outputs to expectedTo's canonical ATA and (when expectedFeeUnits > 0)
+// to treasuryOwner's canonical ATA, with optional CreateIdempotent ATA instructions only for those
+// exact owner/mint pairs and zero unexpected programs or recipients.
+func VerifySignedSPLWithdrawalTxWithFee(rawTx []byte, expectedTo, expectedMint string, expectedDecimals uint8, expectedAmount int64, treasuryOwner string, expectedFeeUnits int64) (string, error) {
 	expectedTo = strings.TrimSpace(expectedTo)
 	expectedMint = strings.TrimSpace(expectedMint)
+	treasuryOwner = strings.TrimSpace(treasuryOwner)
 	if err := ValidateAddress(expectedTo); err != nil {
 		return "", err
 	}
@@ -228,6 +271,16 @@ func VerifySignedSPLWithdrawalTx(rawTx []byte, expectedTo, expectedMint string, 
 	expectedDestATA, err := DeriveAssociatedTokenAddress(expectedTo, expectedMint)
 	if err != nil {
 		return "", err
+	}
+	var expectedTreasuryATA string
+	if expectedFeeUnits > 0 {
+		if err := ValidateAddress(treasuryOwner); err != nil {
+			return "", fmt.Errorf("%w: invalid SPL treasury address", ErrPlatformFeeMismatch)
+		}
+		expectedTreasuryATA, err = DeriveAssociatedTokenAddress(treasuryOwner, expectedMint)
+		if err != nil {
+			return "", err
+		}
 	}
 
 	if len(rawTx) < 100 || len(rawTx) > 1232 {
@@ -263,13 +316,22 @@ func VerifySignedSPLWithdrawalTx(rawTx []byte, expectedTo, expectedMint string, 
 	off += 32 // recentBlockhash
 
 	ixCount, off, err := readCompactU16(rawTx, off)
-	if err != nil || ixCount < 1 || ixCount > 2 {
+	maxIx := 2
+	if expectedFeeUnits > 0 {
+		maxIx = 4
+	}
+	if err != nil || ixCount < 1 || ixCount > maxIx {
 		return "", errors.New("invalid instruction count in SPL withdrawal transaction")
 	}
 
 	createCount := 0
+	maxCreates := 1
+	if expectedFeeUnits > 0 {
+		maxCreates = 2
+	}
 	transferCount := 0
 	var authority string
+	totalsByDestATA := make(map[string]int64, 2)
 
 	for i := 0; i < ixCount; i++ {
 		if off >= len(rawTx) {
@@ -314,7 +376,7 @@ func VerifySignedSPLWithdrawalTx(rawTx []byte, expectedTo, expectedMint string, 
 		switch progID {
 		case AssocTokenProgID:
 			createCount++
-			if createCount > 1 {
+			if createCount > maxCreates {
 				return "", errors.New("multiple ATA create instructions are not allowed")
 			}
 			if len(data) > 1 || (len(data) == 1 && data[0] != 0 && data[0] != 1) {
@@ -323,13 +385,14 @@ func VerifySignedSPLWithdrawalTx(rawTx []byte, expectedTo, expectedMint string, 
 			if len(ixAccts) < 6 {
 				return "", errors.New("ATA create instruction requires at least 6 accounts")
 			}
-			if ixAccts[1] != expectedDestATA || ixAccts[2] != expectedTo || ixAccts[3] != expectedMint ||
-				ixAccts[4] != SystemProgramID || ixAccts[5] != TokenProgramID {
+			matchesDest := ixAccts[1] == expectedDestATA && ixAccts[2] == expectedTo && ixAccts[3] == expectedMint
+			matchesTreasury := expectedFeeUnits > 0 && ixAccts[1] == expectedTreasuryATA && ixAccts[2] == treasuryOwner && ixAccts[3] == expectedMint
+			if (!matchesDest && !matchesTreasury) || ixAccts[4] != SystemProgramID || ixAccts[5] != TokenProgramID {
 				return "", errors.New("ATA create instruction accounts do not match expected recipient or mint")
 			}
 		case TokenProgramID:
 			transferCount++
-			if transferCount > 1 {
+			if transferCount > maxCreates {
 				return "", errors.New("multiple SPL token transfer instructions are not allowed")
 			}
 			if len(data) != 10 || data[0] != 12 {
@@ -337,8 +400,8 @@ func VerifySignedSPLWithdrawalTx(rawTx []byte, expectedTo, expectedMint string, 
 			}
 			amtU64 := binary.LittleEndian.Uint64(data[1:9])
 			dec := data[9]
-			if amtU64 != uint64(expectedAmount) {
-				return "", fmt.Errorf("SPL transfer amount mismatch: got %d want %d", amtU64, expectedAmount)
+			if amtU64 == 0 || amtU64 > uint64(^uint64(0)>>1) {
+				return "", errors.New("invalid SPL transfer amount")
 			}
 			if dec != expectedDecimals {
 				return "", fmt.Errorf("SPL transfer decimals mismatch: got %d want %d", dec, expectedDecimals)
@@ -350,14 +413,15 @@ func VerifySignedSPLWithdrawalTx(rawTx []byte, expectedTo, expectedMint string, 
 			if mint != expectedMint {
 				return "", errors.New("SPL transfer mint mismatch")
 			}
-			if dstATA != expectedDestATA {
-				return "", errors.New("SPL transfer destination ATA mismatch")
-			}
 			expectedSrcATA, sErr := DeriveAssociatedTokenAddress(authAddr, expectedMint)
 			if sErr != nil || srcATA != expectedSrcATA {
 				return "", errors.New("SPL transfer source ATA does not match authority")
 			}
+			if authority != "" && authority != authAddr {
+				return "", errors.New("SPL transfer authority mismatch across instructions")
+			}
 			authority = authAddr
+			totalsByDestATA[dstATA] += int64(amtU64)
 		default:
 			return "", fmt.Errorf("unexpected program instruction in SPL withdrawal: %s", progID)
 		}
@@ -366,8 +430,21 @@ func VerifySignedSPLWithdrawalTx(rawTx []byte, expectedTo, expectedMint string, 
 	if off != len(rawTx) {
 		return "", errors.New("unexpected trailing bytes in solana transaction")
 	}
-	if transferCount != 1 {
-		return "", errors.New("SPL withdrawal must contain exactly one TransferChecked instruction")
+	if transferCount < 1 {
+		return "", errors.New("SPL withdrawal must contain at least one TransferChecked instruction")
+	}
+	expectedTotals := map[string]int64{expectedDestATA: expectedAmount}
+	if expectedFeeUnits > 0 {
+		expectedTotals[expectedTreasuryATA] += expectedFeeUnits
+	}
+	if len(totalsByDestATA) != len(expectedTotals) {
+		return "", fmt.Errorf("%w: unexpected SPL recipient count", ErrPlatformFeeMismatch)
+	}
+	for dstATA, want := range expectedTotals {
+		got, ok := totalsByDestATA[dstATA]
+		if !ok || got != want {
+			return "", fmt.Errorf("%w: SPL transfer amount mismatch for %s (got %d want %d)", ErrPlatformFeeMismatch, dstATA, got, want)
+		}
 	}
 	return authority, nil
 }

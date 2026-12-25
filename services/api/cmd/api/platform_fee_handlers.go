@@ -95,6 +95,7 @@ func (s *Server) handleAdminPlatformFees(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		solEnabled := s.cfg.SolPlatformFeeEnabled()
+		splEnabled := s.cfg.SolSPLPlatformFeeEnabled()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"chain": "solana",
 			"config": map[string]any{
@@ -102,6 +103,9 @@ func (s *Server) handleAdminPlatformFees(w http.ResponseWriter, r *http.Request)
 				"fee_bps":                     s.cfg.SolPlatformFeeBPS,
 				"min_lamports":                s.cfg.SolPlatformFeeMinLamports,
 				"min_withdrawal_lamports":     solana.MinWithdrawalLamports(s.cfg.SolPlatformFeeBPS, s.cfg.SolPlatformFeeMinLamports, solEnabled),
+				"spl_fee_bps":                 s.cfg.SolSPLPlatformFeeBPS,
+				"spl_min_units":               s.cfg.SolSPLPlatformFeeMinUnits,
+				"spl_enabled":                 splEnabled,
 				"enabled":                     solEnabled,
 				"treasury_address_configured": s.cfg.SolPlatformTreasuryAddress != "",
 				"treasury_address":            s.cfg.SolPlatformTreasuryAddress,
@@ -186,13 +190,16 @@ func (s *Server) handleAdminPlatformFees(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"chain": "bitcoin",
 		"config": map[string]any{
-			"network":                  s.cfg.Network,
-			"fee_bps":                  s.cfg.PlatformFeeBPS,
-			"min_sats":                 s.cfg.PlatformFeeMinSats,
-			"enabled":                  s.cfg.PlatformFeeBPS > 0 && s.cfg.PlatformTreasuryXpub != "",
-			"treasury_xpub_configured": s.cfg.PlatformTreasuryXpub != "",
-			"treasury_xpub_preview":    maskXpubPreview(s.cfg.PlatformTreasuryXpub),
-			"derivation_path_template": derivationTemplate,
+			"network":                     s.cfg.Network,
+			"fee_bps":                     s.cfg.PlatformFeeBPS,
+			"min_sats":                    s.cfg.PlatformFeeMinSats,
+			"enabled":                     s.cfg.BTCPlatformFeeEnabled(),
+			"treasury_address_configured": s.cfg.PlatformTreasuryAddress != "",
+			"treasury_address":            s.cfg.PlatformTreasuryAddress,
+			"treasury_address_preview":    maskXpubPreview(s.cfg.PlatformTreasuryAddress),
+			"treasury_xpub_configured":    s.cfg.PlatformTreasuryXpub != "",
+			"treasury_xpub_preview":       maskXpubPreview(s.cfg.PlatformTreasuryXpub),
+			"derivation_path_template":    derivationTemplate,
 		},
 		"summary": summary,
 		"records": records,

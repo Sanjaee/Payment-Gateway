@@ -184,8 +184,8 @@ func (r *SolanaReconciler) Reconcile(ctx context.Context, reason string) error {
 	var lastSig string
 	hadGap := false
 
-	// Monitor direct wallet SOL (and trusted USDC SPL) balance deltas for realtime UI updates & toasts.
-	trustedMint, trustedDec, hasUSDC := solana.TrustedUSDCMint(r.cfg.Network)
+	// Monitor direct wallet SOL (and trusted SPL stablecoins: USDC, USDT) balance deltas for realtime UI updates & toasts.
+	trustedTokens := solana.TrustedSPLTokens(r.cfg.Network)
 	for _, w := range wallets {
 		if ctx.Err() != nil {
 			break
@@ -200,16 +200,19 @@ func (r *SolanaReconciler) Reconcile(ctx context.Context, reason string) error {
 			r.recordAndNotifyWalletBalance(ctx, w, "SOL", "", 9, lamports)
 		}
 
-		if hasUSDC && ctx.Err() == nil {
+		for _, tok := range trustedTokens {
+			if ctx.Err() != nil {
+				break
+			}
 			tCtx, tCancel := context.WithTimeout(ctx, 8*time.Second)
-			accounts, tErr := r.manager.GetTokenAccountsByOwner(tCtx, w.PublicAddress, trustedMint, solana.CommitmentConfirmed)
+			accounts, tErr := r.manager.GetTokenAccountsByOwner(tCtx, w.PublicAddress, tok.Mint, solana.CommitmentConfirmed)
 			tCancel()
 			if tErr == nil {
-				var totalUSDC int64
+				var totalUnits int64
 				for _, acc := range accounts {
-					totalUSDC += acc.AmountUnits
+					totalUnits += acc.AmountUnits
 				}
-				r.recordAndNotifyWalletBalance(ctx, w, "USDC", trustedMint, trustedDec, totalUSDC)
+				r.recordAndNotifyWalletBalance(ctx, w, tok.Asset, tok.Mint, tok.Decimals, totalUnits)
 			}
 		}
 
@@ -259,7 +262,7 @@ func (r *SolanaReconciler) Reconcile(ctx context.Context, reason string) error {
 				if pProv != "" {
 					provName = pProv
 				}
-				transfers := solana.ExtractWalletTransfers(parsed, w.PublicAddress, trustedMint, trustedDec)
+				transfers := solana.ExtractWalletTransfersForTokens(parsed, w.PublicAddress, trustedTokens)
 				for _, tr := range transfers {
 					bt := time.Now().UTC()
 					if tr.BlockTime > 0 {
@@ -388,8 +391,8 @@ func (r *SolanaReconciler) Reconcile(ctx context.Context, reason string) error {
 				credited = verified.Lamports
 				transferAmounts = verified.TransferAmounts
 			} else {
-				trustedMint, trustedDec, ok := solana.TrustedUSDCMint(r.cfg.Network)
-				if !ok || inv.Asset != "USDC" || inv.TokenMint != trustedMint || inv.Decimals != trustedDec {
+				trustedMint, trustedDec, ok := solana.TrustedSPLMint(r.cfg.Network, inv.Asset)
+				if !ok || inv.TokenMint != trustedMint || inv.Decimals != trustedDec {
 					continue
 				}
 				verified, vErr := solana.VerifyIncomingSPLTransfer(parsed, inv.ReceivingAddress, trustedMint, trustedDec)

@@ -56,7 +56,7 @@ Authorization: Bearer pk_test_...:sk_test_...`
     id: 'currencies',
     title: 'List & Calculate Currencies (USD → Crypto)',
     summary: 'GET /v1/currencies?amount_usd=1.00[&code=BTC] — live prices & exact server-side conversion (API key required).',
-    body: 'Requires X-API-Key and X-API-Secret headers. Pass ?amount_usd=1.00 to calculate exact BTC, SOL, and USDC amounts using live global USD rates (with meets_minimum and min_amount_usd checks). Optional &code=BTC filters to a single coin.',
+    body: 'Requires X-API-Key and X-API-Secret headers. Pass ?amount_usd=1.00 to calculate exact BTC, SOL, USDC, and USDT amounts using live global USD rates (with meets_minimum and min_amount_usd checks). Optional &code=BTC filters to a single coin.',
     codeLabel: 'GET /v1/currencies?amount_usd=1.00',
     code: `curl -s "https://zacrypt.com/v1/currencies?amount_usd=1.00" \\
   -H "X-API-Key: $ZACRYPT_PK" \\
@@ -69,7 +69,8 @@ Authorization: Bearer pk_test_...:sk_test_...`
   "currencies": [
     { "code": "BTC", "currency": "BTC", "price_usd": "49261.18", "estimated_amount": "0.00002030", "meets_minimum": true, "min_amount_usd": "0.27" },
     { "code": "SOL", "currency": "SOL", "price_usd": "61.28", "estimated_amount": "0.016318538", "meets_minimum": true, "min_amount_usd": "0.01" },
-    { "code": "USDC_SOL", "currency": "USDC", "price_usd": "1.00", "estimated_amount": "1.00", "meets_minimum": true, "min_amount_usd": "0.01" }
+    { "code": "USDC_SOL", "currency": "USDC", "price_usd": "1.00", "estimated_amount": "1.00", "meets_minimum": true, "min_amount_usd": "0.01" },
+    { "code": "USDT_SOL", "currency": "USDT", "price_usd": "1.00", "estimated_amount": "1.00", "meets_minimum": true, "min_amount_usd": "0.01" }
   ]
 }`
   },
@@ -77,7 +78,7 @@ Authorization: Bearer pk_test_...:sk_test_...`
     id: 'create-invoice',
     title: 'Create Invoice / White-Label API',
     summary: 'POST /v1/invoices — send "amount_usd" (recommended) or native crypto "amount" with "code".',
-    body: 'Pass "code" ("BTC", "SOL", or "USDC_SOL") and either "amount_usd" (server converts USD to exact crypto atomically using live global rates) or native "amount". In White-Label mode (mode: "whitelabel"), it returns pure JSON with locked crypto amount, usd_amount, usd_rate, deposit address, and qr URI.',
+    body: 'Pass "code" ("BTC", "SOL", "USDC_SOL", or "USDT_SOL") and either "amount_usd" (server converts USD to exact crypto atomically using live global rates) or native "amount". In White-Label mode (mode: "whitelabel"), it returns pure JSON with locked crypto amount, usd_amount, usd_rate, deposit address, and qr URI.',
     codeLabel: 'Request Examples (USD or Native Crypto)',
     code: `POST https://zacrypt.com/v1/invoices
 Idempotency-Key: order-10001-create

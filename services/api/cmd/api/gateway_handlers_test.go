@@ -27,9 +27,17 @@ func TestResolveInvoiceTarget(t *testing.T) {
 		{"code sol lower", "sol", "", "", "", "solana", "SOL", "SOL", false},
 		{"code usdc_sol", "USDC_SOL", "", "", "", "solana", "USDC", "USDC_SOL", false},
 		{"code usdc", "USDC", "", "", "", "solana", "USDC", "USDC_SOL", false},
+		{"code usdt_sol", "USDT_SOL", "", "", "", "solana", "USDT", "USDT_SOL", false},
+		{"code usdt", "USDT", "", "", "", "solana", "USDT", "USDT_SOL", false},
+		{"code usdt_spl", "USDT_SPL", "", "", "", "solana", "USDT", "USDT_SOL", false},
 		{"legacy chain sol", "", "solana", "USDC", "", "solana", "USDC", "USDC_SOL", false},
+		{"legacy chain sol usdt", "", "solana", "USDT", "", "solana", "USDT", "USDT_SOL", false},
 		{"legacy chain sol default", "", "solana", "", "", "solana", "SOL", "SOL", false},
 		{"currency sol", "", "", "", "SOL", "solana", "SOL", "SOL", false},
+		{"currency usdt", "", "", "", "USDT", "solana", "USDT", "USDT_SOL", false},
+		{"code hype", "HYPE", "", "", "", "hyperevm", "HYPE", "HYPE", false},
+		{"legacy chain hyperevm", "", "hyperevm", "HYPE", "", "hyperevm", "HYPE", "HYPE", false},
+		{"currency hype", "", "", "", "HYPE", "hyperevm", "HYPE", "HYPE", false},
 		{"unknown code", "DOGE_XYZ", "", "", "", "", "", "", true},
 		{"invalid chain", "", "ethereum", "ETH", "", "", "", "", true},
 	}
@@ -63,14 +71,16 @@ func TestBuildCurrencyCatalog(t *testing.T) {
 
 	all := srv.buildCurrencyCatalog(false, false, "", "")
 	list := all["currencies"].([]map[string]any)
-	if len(list) != 3 {
-		t.Fatalf("expected 3 currencies in full catalog, got %d", len(list))
+	if len(list) != 5 {
+		t.Fatalf("expected 5 currencies in full catalog, got %d", len(list))
 	}
 
 	wantCodes := map[string]string{
 		"BTC":      "BTC",
 		"SOL":      "SOL",
 		"USDC_SOL": "USDC",
+		"USDT_SOL": "USDT",
+		"HYPE":     "HYPE",
 	}
 	for _, entry := range list {
 		code, _ := entry["code"].(string)
@@ -98,6 +108,7 @@ func TestBuildCurrencyCatalog(t *testing.T) {
 			"BTC":  {Symbol: "BTC", USD: 49261.18, Source: "binance_vision"},
 			"SOL":  {Symbol: "SOL", USD: 61.28, Source: "binance_vision"},
 			"USDC": {Symbol: "USDC", USD: 1.00, Source: "peg"},
+			"USDT": {Symbol: "USDT", USD: 1.00, Source: "peg"},
 		},
 	}
 	calc := srv.buildCurrencyCatalogFromSnapshot(true, true, "1.00", "", snap)
@@ -105,13 +116,14 @@ func TestBuildCurrencyCatalog(t *testing.T) {
 		t.Fatalf("expected quote_amount_usd=1.00, got %v", calc["quote_amount_usd"])
 	}
 	calcList := calc["currencies"].([]map[string]any)
-	if len(calcList) != 3 {
-		t.Fatalf("expected 3 calculated currencies, got %d", len(calcList))
+	if len(calcList) != 4 {
+		t.Fatalf("expected 4 calculated currencies, got %d", len(calcList))
 	}
 	wantEst := map[string]string{
 		"BTC":      "0.00002030",
 		"SOL":      "0.016318538",
 		"USDC_SOL": "1.00",
+		"USDT_SOL": "1.00",
 	}
 	for _, entry := range calcList {
 		code := entry["code"].(string)

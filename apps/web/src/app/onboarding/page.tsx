@@ -6,7 +6,9 @@ import { useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, KeyRound, ShieldAlert, Sparkles } from 'lucide-react';
 import { apiRequest, fetchAuthMe, setCSRFToken } from '@/lib/api/client';
 import {
+  autoRegisterHyperEVMFromSeed,
   autoRegisterSolanaFromSeed,
+  deriveHyperEVMPublicIdentityFromMnemonic,
   deriveSolanaPublicIdentityFromMnemonic
 } from '@/lib/wallet/wallet-manager';
 import { ChainIcon } from '@/components/ui/ChainIcon';
@@ -68,6 +70,7 @@ export default function OnboardingPage() {
   const [vaultPasswordConfirm, setVaultPasswordConfirm] = useState('');
   const [phantomReport, setPhantomReport] = useState<PhantomCompatibilityReport | null>(null);
   const [solanaPreview, setSolanaPreview] = useState<{ publicAddress: string; derivationPath: string } | null>(null);
+  const [hypePreview, setHypePreview] = useState<{ publicAddress: string; derivationPath: string } | null>(null);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -157,12 +160,14 @@ export default function OnboardingPage() {
       return;
     }
     try {
-      const [report, solIdentity] = await Promise.all([
+      const [report, solIdentity, hypeIdentity] = await Promise.all([
         buildPhantomCompatibilityReport(mnemonic, network, passphrase),
-        deriveSolanaPublicIdentityFromMnemonic(mnemonic, passphrase)
+        deriveSolanaPublicIdentityFromMnemonic(mnemonic, passphrase),
+        deriveHyperEVMPublicIdentityFromMnemonic(mnemonic, passphrase)
       ]);
       setPhantomReport(report);
       setSolanaPreview(solIdentity);
+      setHypePreview(hypeIdentity);
       setStep('phantom');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to derive wallet address preview');
@@ -216,6 +221,10 @@ export default function OnboardingPage() {
       const activeSeed = useVaultStore.getState().seed;
       if (activeSeed) {
         await autoRegisterSolanaFromSeed(activeSeed, label, network, {
+          walletId: regRes?.wallet?.id,
+          masterFingerprint: fingerprint
+        });
+        await autoRegisterHyperEVMFromSeed(activeSeed, label, network, {
           walletId: regRes?.wallet?.id,
           masterFingerprint: fingerprint
         });
@@ -476,7 +485,7 @@ export default function OnboardingPage() {
                 </Badge>
               </div>
               <CardDescription>
-                Master Fingerprint <span className="font-mono">{phantomReport.fingerprint}</span> — Derived locally from your BIP39 recovery phrase across Bitcoin & Solana.
+                Master Fingerprint <span className="font-mono">{phantomReport.fingerprint}</span> — Derived locally from your BIP39 recovery phrase across Bitcoin, Solana &amp; HyperEVM.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -486,13 +495,29 @@ export default function OnboardingPage() {
                     <ChainIcon chain="solana" size="lg" className="mt-0.5" />
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                        <span className="font-medium text-[var(--fg)]">Solana (SOL / USDC)</span>
+                        <span className="font-medium text-[var(--fg)]">Solana (SOL / USDC / USDT)</span>
                         <span className="font-mono text-[11px] text-[var(--fg-muted)]">
                           {solanaPreview.derivationPath}
                         </span>
                       </div>
                       <div className="font-mono break-all text-[var(--fg)]" data-testid="onboarding-sol-addr">
                         {solanaPreview.publicAddress}
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {hypePreview && (
+                  <div className="flex items-start gap-3 p-3.5">
+                    <ChainIcon chain="hyperevm" size="lg" className="mt-0.5" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                        <span className="font-medium text-[var(--fg)]">HyperEVM (HYPE)</span>
+                        <span className="font-mono text-[11px] text-[var(--fg-muted)]">
+                          {hypePreview.derivationPath}
+                        </span>
+                      </div>
+                      <div className="font-mono break-all text-[var(--fg)]" data-testid="onboarding-hype-addr">
+                        {hypePreview.publicAddress}
                       </div>
                     </div>
                   </div>

@@ -1,6 +1,7 @@
 package rates
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -102,7 +103,9 @@ func NewPriceFeed(mode string, redis *redisclient.Client, logger *slog.Logger) *
 			Assets: map[string]AssetPrice{
 				"BTC":  {Symbol: "BTC", Source: "initializing"},
 				"SOL":  {Symbol: "SOL", Source: "initializing"},
+				"HYPE": {Symbol: "HYPE", Source: "initializing"},
 				"USDC": {Symbol: "USDC", USD: 1.0, Source: "peg", UpdatedAt: now},
+				"USDT": {Symbol: "USDT", USD: 1.0, Source: "peg", UpdatedAt: now},
 			},
 		},
 	}
@@ -186,6 +189,12 @@ func (p *PriceFeed) Run(ctx context.Context) {
 			Source:    "peg",
 			UpdatedAt: now,
 		}
+		p.snap.Assets["USDT"] = AssetPrice{
+			Symbol:    "USDT",
+			USD:       1.0,
+			Source:    "peg",
+			UpdatedAt: now,
+		}
 		p.mu.Unlock()
 		p.broadcastNow()
 		return
@@ -195,6 +204,7 @@ func (p *PriceFeed) Run(ctx context.Context) {
 
 	go p.runBroadcaster(ctx)
 	go p.seedInitialPrices(ctx)
+	go p.runHyperliquidPricePoller(ctx)
 
 	p.runWSFailoverLoop(ctx)
 }
@@ -673,6 +683,12 @@ func (p *PriceFeed) applyTick(symbol string, usd, changePct float64, source stri
 		Source:    "peg",
 		UpdatedAt: now,
 	}
+	p.snap.Assets["USDT"] = AssetPrice{
+		Symbol:    "USDT",
+		USD:       1.0,
+		Source:    "peg",
+		UpdatedAt: now,
+	}
 	if isLive {
 		p.snap.Status = "live"
 		p.snap.ActiveSource = source
@@ -686,4 +702,91 @@ func (p *PriceFeed) applyTick(symbol string, usd, changePct float64, source stri
 
 func isValidPositive(v float64) bool {
 	return v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+// runHyperliquidPricePoller polls Hyperliquid's public info endpoint every 15s for live HYPE/USD price
+// without affecting Bitcoin or Solana WebSocket feeds.
+func (p *PriceFeed) runHyperliquidPricePoller(ctx context.Context) {
+	p.fetchHyperliquidHYPE(ctx)
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			p.fetchHyperliquidHYPE(ctx)
+		}
+	}
+}
+
+func (p *PriceFeed) fetchHyperliquidHYPE(ctx context.Context) {
+	reqCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+
+	// Primary: metaAndAssetCtxs returns both mark/mid price and 24h prevDayPx.
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, "https://api.hyperliquid.xyz/info", bytes.NewReader([]byte(`{"type":"metaAndAssetCtxs"}`)))
+	if err == nil {
+		req.Header.Set("Content-Type", "application/json")
+		if resp, doErr := p.httpClient.Do(req); doErr == nil {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				var raw []json.RawMessage
+				if json.Unmarshal(body, &raw) == nil && len(raw) >= 2 {
+					var meta struct {
+						Universe []struct {
+							Name string `json:"name"`
+						} `json:"universe"`
+					}
+					var ctxs []struct {
+						MidPx     string `json:"midPx"`
+						MarkPx    string `json:"markPx"`
+						PrevDayPx string `json:"prevDayPx"`
+					}
+					if json.Unmarshal(raw[0], &meta) == nil && json.Unmarshal(raw[1], &ctxs) == nil {
+						for i, u := range meta.Universe {
+							if u.Name == "HYPE" && i < len(ctxs) {
+								pxStr := ctxs[i].MidPx
+								if pxStr == "" {
+									pxStr = ctxs[i].MarkPx
+								}
+								px, pErr := strconv.ParseFloat(pxStr, 64)
+								if pErr == nil && isValidPositive(px) {
+									var chg float64
+									if prev, prevErr := strconv.ParseFloat(ctxs[i].PrevDayPx, 64); prevErr == nil && isValidPositive(prev) {
+										chg = ((px - prev) / prev) * 100
+									}
+									p.applyTick("HYPE", px, chg, "hyperliquid", true)
+									return
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Fallback: lightweight allMids call.
+	req2, err := http.NewRequestWithContext(reqCtx, http.MethodPost, "https://api.hyperliquid.xyz/info", bytes.NewReader([]byte(`{"type":"allMids"}`)))
+	if err != nil {
+		return
+	}
+	req2.Header.Set("Content-Type", "application/json")
+	resp2, err := p.httpClient.Do(req2)
+	if err != nil {
+		return
+	}
+	body2, _ := io.ReadAll(io.LimitReader(resp2.Body, 512*1024))
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		return
+	}
+	var mids map[string]string
+	if json.Unmarshal(body2, &mids) == nil {
+		if px, pErr := strconv.ParseFloat(mids["HYPE"], 64); pErr == nil && isValidPositive(px) {
+			p.applyTick("HYPE", px, 0, "hyperliquid", true)
+		}
+	}
 }

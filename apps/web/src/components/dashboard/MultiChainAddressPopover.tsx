@@ -5,6 +5,7 @@ import { Check, ChevronDown, Copy, Lock } from 'lucide-react';
 import { ChainIcon } from '@/components/ui/ChainIcon';
 import { cn, shortHash } from '@/lib/utils';
 import type { SolanaWalletItem } from '@/components/dashboard/SolanaDepositModal';
+import type { HyperEVMWalletItem } from '@/components/dashboard/HyperEVMDepositModal';
 
 interface MultiChainAddressPopoverProps {
   walletLabel: string;
@@ -13,18 +14,20 @@ interface MultiChainAddressPopoverProps {
   btcTaprootAddress?: string;
   solanaWallet: SolanaWalletItem | null;
   onUnlockSolana: () => void;
+  hyperevmWallet?: HyperEVMWalletItem | null;
+  onUnlockHyperEVM?: () => void;
 }
 
 interface AddressRow {
   key: string;
   label: string;
   address: string;
-  icon: 'btc' | 'sol';
+  icon: 'bitcoin' | 'solana' | 'usdc' | 'usdt' | 'hyperevm';
   sublabel?: string;
 }
 
-function ChainDot({ icon }: { icon: 'btc' | 'sol' }) {
-  return <ChainIcon chain={icon === 'btc' ? 'bitcoin' : 'solana'} size="md" />;
+function ChainDot({ icon }: { icon: 'bitcoin' | 'solana' | 'usdc' | 'usdt' | 'hyperevm' }) {
+  return <ChainIcon chain={icon} size="md" />;
 }
 
 export function MultiChainAddressPopover({
@@ -33,7 +36,9 @@ export function MultiChainAddressPopover({
   btcSegwitAddress,
   btcTaprootAddress,
   solanaWallet,
-  onUnlockSolana
+  onUnlockSolana,
+  hyperevmWallet,
+  onUnlockHyperEVM
 }: MultiChainAddressPopoverProps) {
   const [open, setOpen] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -63,7 +68,7 @@ export function MultiChainAddressPopover({
       key: 'btc-segwit',
       label: 'Bitcoin (SegWit)',
       address: btcSegwitAddress,
-      icon: 'btc'
+      icon: 'bitcoin'
     });
   }
   if (btcTaprootAddress) {
@@ -71,15 +76,47 @@ export function MultiChainAddressPopover({
       key: 'btc-taproot',
       label: 'Bitcoin (Taproot)',
       address: btcTaprootAddress,
-      icon: 'btc'
+      icon: 'bitcoin'
     });
   }
   if (solanaWallet?.public_address) {
     rows.push({
       key: 'sol',
-      label: 'Solana (SOL / USDC)',
+      label: 'Solana (SOL)',
       address: solanaWallet.public_address,
-      icon: 'sol'
+      icon: 'solana',
+      sublabel: 'Native SOL & Gas'
+    });
+    rows.push({
+      key: 'usdc-sol',
+      label: 'USD Coin (USDC · Solana)',
+      address: solanaWallet.public_address,
+      icon: 'usdc',
+      sublabel: solanaWallet.usdc_ata
+        ? `ATA: ${shortHash(solanaWallet.usdc_ata, 4, 4)}`
+        : solanaWallet.usdc_mint
+          ? `CA: ${shortHash(solanaWallet.usdc_mint, 4, 4)}`
+          : 'SPL Token'
+    });
+    rows.push({
+      key: 'usdt-sol',
+      label: 'Tether (USDT · Solana)',
+      address: solanaWallet.public_address,
+      icon: 'usdt',
+      sublabel: solanaWallet.usdt_ata
+        ? `ATA: ${shortHash(solanaWallet.usdt_ata, 4, 4)}`
+        : solanaWallet.usdt_mint
+          ? `CA: ${shortHash(solanaWallet.usdt_mint, 4, 4)}`
+          : 'SPL Token'
+    });
+  }
+  if (hyperevmWallet?.public_address) {
+    rows.push({
+      key: 'hype-evm',
+      label: 'HyperEVM (HYPE)',
+      address: hyperevmWallet.public_address,
+      icon: 'hyperevm',
+      sublabel: `Chain ID ${hyperevmWallet.chain_id}`
     });
   }
 
@@ -155,9 +192,16 @@ export function MultiChainAddressPopover({
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <ChainDot icon={row.icon} />
-                    <span className="truncate text-xs font-medium text-[var(--fg)]">
-                      {row.label}
-                    </span>
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-medium text-[var(--fg)]">
+                        {row.label}
+                      </div>
+                      {row.sublabel && (
+                        <div className="truncate text-[10px] font-mono text-[var(--fg-muted)]">
+                          {row.sublabel}
+                        </div>
+                      )}
+                    </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0 font-mono text-[11px] text-[var(--fg-muted)]">
                     <span>{shortHash(row.address, 4, 4)}</span>
@@ -174,10 +218,10 @@ export function MultiChainAddressPopover({
             {!solanaWallet && (
               <div className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 bg-white/[0.03]">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <ChainDot icon="sol" />
+                  <ChainDot icon="solana" />
                   <div className="min-w-0">
                     <div className="truncate text-xs font-medium text-[var(--fg)]">
-                      Solana (SOL / USDC)
+                      Solana (SOL / USDC / USDT)
                     </div>
                     <div className="text-[10px] text-[var(--fg-muted)]">Not paired yet</div>
                   </div>
@@ -189,6 +233,30 @@ export function MultiChainAddressPopover({
                     onUnlockSolana();
                   }}
                   className="inline-flex shrink-0 items-center gap-1 rounded-md border border-violet-500/40 bg-violet-500/15 px-2 py-1 text-[11px] font-medium text-violet-300 transition-colors hover:bg-violet-500/25 cursor-pointer"
+                >
+                  <Lock className="h-3 w-3" /> Unlock to reveal
+                </button>
+              </div>
+            )}
+
+            {!hyperevmWallet && onUnlockHyperEVM && (
+              <div className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 bg-white/[0.03]">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <ChainDot icon="hyperevm" />
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-medium text-[var(--fg)]">
+                      HyperEVM (HYPE)
+                    </div>
+                    <div className="text-[10px] text-[var(--fg-muted)]">Not paired yet</div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    onUnlockHyperEVM();
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#97FCE4]/40 bg-[#97FCE4]/10 px-2 py-1 text-[11px] font-medium text-[#97FCE4] transition-colors hover:bg-[#97FCE4]/20 cursor-pointer"
                 >
                   <Lock className="h-3 w-3" /> Unlock to reveal
                 </button>

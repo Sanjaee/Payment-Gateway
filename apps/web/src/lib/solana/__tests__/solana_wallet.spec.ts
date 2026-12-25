@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { mnemonicToMasterSeed } from '../../bitcoin/mnemonic';
-import { isValidSolanaAddress } from '../address';
+import { deriveAssociatedTokenAddress, isValidSolanaAddress } from '../address';
 import { deriveSolanaKeypairFromSeed, SOLANA_DERIVATION_PRESETS } from '../derivation';
 import { SOLANA_NETWORKS } from '../networks';
-import { signSOLTransferLocally, verifySolanaSignature } from '../signer';
-import { decimalToBaseUnits, formatSOL, formatUSDC } from '../token';
-import { buildSOLTransferMessage } from '../transaction';
+import { signSOLTransferLocally, signSPLTransferLocally, verifySolanaSignature } from '../signer';
+import { decimalToBaseUnits, formatSOL, formatUSDC, formatUSDT } from '../token';
+import { buildSOLTransferMessage, buildSPLTransferMessage } from '../transaction';
 
 const TEST_MNEMONIC =
   'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
@@ -33,13 +33,18 @@ describe('Solana non-custodial wallet (SLIP-0010 Ed25519)', () => {
     expect(decimalToBaseUnits('25.00', 6)).toBe(BigInt(25_000_000));
     expect(formatSOL(BigInt(1_500_000_000))).toBe('1.500000000');
     expect(formatUSDC(BigInt(25_120_000))).toBe('25.120000');
+    expect(formatUSDT(BigInt(10_500_000))).toBe('10.500000');
     expect(() => decimalToBaseUnits('1.0000001', 6)).toThrow();
     expect(() => decimalToBaseUnits('-1', 6)).toThrow();
   });
 
-  it('keeps mainnet and devnet USDC mints strictly isolated', () => {
+  it('keeps mainnet and devnet USDC and USDT mints strictly isolated', () => {
     expect(SOLANA_NETWORKS['mainnet-beta'].usdcMint).not.toBe(SOLANA_NETWORKS.devnet.usdcMint);
     expect(SOLANA_NETWORKS['mainnet-beta'].usdcDecimals).toBe(6);
+    expect(SOLANA_NETWORKS['mainnet-beta'].usdtMint).not.toBe(SOLANA_NETWORKS.devnet.usdtMint);
+    expect(SOLANA_NETWORKS['mainnet-beta'].usdtMint).not.toBe(SOLANA_NETWORKS['mainnet-beta'].usdcMint);
+    expect(SOLANA_NETWORKS.devnet.usdtMint).not.toBe(SOLANA_NETWORKS.devnet.usdcMint);
+    expect(SOLANA_NETWORKS['mainnet-beta'].usdtDecimals).toBe(6);
   });
 
   it('signs SOL transfers locally and rejects mismatched destination/amount/network', async () => {
@@ -126,5 +131,93 @@ describe('Solana non-custodial wallet (SLIP-0010 Ed25519)', () => {
         { toAddress: dest, lamports: BigInt(100_000_000), network: 'devnet', platformFee: badFee }
       )
     ).toThrow(/exceeds 10% safety cap/);
+  });
+
+  it('derives canonical distinct ATAs matching Go backend vectors', () => {
+    const owner = '9Cr8imaw1Nb8s9KEzNTbhonPwhAVjdcVEJtaCTWqeSeV';
+    const usdcATA = deriveAssociatedTokenAddress(owner, SOLANA_NETWORKS['mainnet-beta'].usdcMint);
+    const usdtATA = deriveAssociatedTokenAddress(owner, SOLANA_NETWORKS['mainnet-beta'].usdtMint);
+    expect(usdcATA).toBe('91EFbqup68gPi1g2vgVmNUTDTXrd1tq2XhvQoGBarfjJ');
+    expect(usdtATA).toBe('CnJHcHcWZvRKJXEvcji5BwifhVkvwZJVEc6BN1F7CTyH');
+    expect(usdcATA).not.toBe(usdtATA);
+  });
+
+  it('signs SPL Token (USDT/USDC) transfers locally and rejects tampering', async () => {
+    const seed = await mnemonicToMasterSeed(TEST_MNEMONIC, '');
+    const sender = deriveSolanaKeypairFromSeed(seed, "m/44'/501'/0'/0'");
+    const dest = '9Cr8imaw1Nb8s9KEzNTbhonPwhAVjdcVEJtaCTWqeSeV';
+    const mint = SOLANA_NETWORKS.devnet.usdtMint;
+    const blockhash = '11111111111111111111111111111111';
+
+    const draft = {
+      network: 'devnet' as const,
+      fromAddress: sender.publicAddress,
+      toAddress: dest,
+      mintAddress: mint,
+      decimals: 6,
+      amountUnits: BigInt(25_000_000),
+      recentBlockhash: blockhash,
+      estimatedFeeLamports: BigInt(5000),
+      createDestATAIfMissing: true
+    };
+
+    const signed = signSPLTransferLocally(seed, draft, {
+      toAddress: dest,
+      mintAddress: mint,
+      decimals: 6,
+      amountUnits: BigInt(25_000_000),
+      network: 'devnet'
+    });
+    expect(verifySolanaSignature(buildSPLTransferMessage(draft), signed.signature, sender.publicAddress)).toBe(true);
+
+    expect(() =>
+      signSPLTransferLocally(seed, draft, {
+        toAddress: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+        mintAddress: mint,
+        decimals: 6,
+        amountUnits: BigInt(25_000_000),
+        network: 'devnet'
+      })
+    ).toThrow(/Destination address mismatch/);
+
+    expect(() =>
+      signSPLTransferLocally(seed, draft, {
+        toAddress: dest,
+        mintAddress: SOLANA_NETWORKS.devnet.usdcMint,
+        decimals: 6,
+        amountUnits: BigInt(25_000_000),
+        network: 'devnet'
+      })
+    ).toThrow(/mint mismatch/i);
+
+    expect(() =>
+      signSPLTransferLocally(seed, draft, {
+        toAddress: dest,
+        mintAddress: mint,
+        decimals: 9,
+        amountUnits: BigInt(25_000_000),
+        network: 'devnet'
+      })
+    ).toThrow(/decimals mismatch/i);
+
+    expect(() =>
+      signSPLTransferLocally(seed, draft, {
+        toAddress: dest,
+        mintAddress: mint,
+        decimals: 6,
+        amountUnits: BigInt(26_000_000),
+        network: 'devnet'
+      })
+    ).toThrow(/amount mismatch/i);
+
+    expect(() =>
+      signSPLTransferLocally(seed, draft, {
+        toAddress: dest,
+        mintAddress: mint,
+        decimals: 6,
+        amountUnits: BigInt(25_000_000),
+        network: 'mainnet-beta'
+      })
+    ).toThrow(/network mismatch/i);
   });
 });

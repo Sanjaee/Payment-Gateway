@@ -53,7 +53,7 @@ export function formatAssetUsd(
 ): string {
   if (!market || !Number.isFinite(amount) || amount <= 0) return '';
   const sym = asset.toUpperCase();
-  const unitPrice = market.assets?.[sym]?.usd ?? (sym === 'USDC' ? 1 : 0);
+  const unitPrice = market.assets?.[sym]?.usd ?? (sym === 'USDC' || sym === 'USDT' ? 1 : 0);
   if (!Number.isFinite(unitPrice) || unitPrice <= 0) return '';
   return formatUsd(amount * unitPrice);
 }

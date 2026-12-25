@@ -69,3 +69,39 @@ func TestTrustedUSDCMintIsolation(t *testing.T) {
 		t.Fatal("regtest should not have a solana USDC mint")
 	}
 }
+
+func TestTrustedUSDTMintIsolation(t *testing.T) {
+	if err := ValidateAddress(USDTMainnetMint); err != nil {
+		t.Fatalf("expected valid mainnet USDT mint, got %v", err)
+	}
+	if err := ValidateAddress(USDTDevnetMint); err != nil {
+		t.Fatalf("expected valid devnet USDT mint, got %v", err)
+	}
+	mMain, dMain, ok := TrustedUSDTMint("mainnet-beta")
+	if !ok || mMain != USDTMainnetMint || dMain != 6 {
+		t.Fatalf("unexpected mainnet USDT: %s %d %v", mMain, dMain, ok)
+	}
+	mDev, dDev, ok := TrustedUSDTMint("devnet")
+	if !ok || mDev != USDTDevnetMint || dDev != 6 {
+		t.Fatalf("unexpected devnet USDT: %s %d %v", mDev, dDev, ok)
+	}
+	if mMain == mDev {
+		t.Fatal("mainnet and devnet USDT mints must never be equal")
+	}
+	if mMain == USDCMainnetMint || mDev == USDCDevnetMint {
+		t.Fatal("USDT and USDC mints must never collide")
+	}
+	if got, dec, ok := TrustedSPLMint("mainnet-beta", "usdt"); !ok || got != USDTMainnetMint || dec != 6 {
+		t.Fatalf("TrustedSPLMint(mainnet-beta, usdt) unexpected: %s %d %v", got, dec, ok)
+	}
+	if got, dec, ok := TrustedSPLMint("devnet", "USDC"); !ok || got != USDCDevnetMint || dec != 6 {
+		t.Fatalf("TrustedSPLMint(devnet, USDC) unexpected: %s %d %v", got, dec, ok)
+	}
+	if _, _, ok := TrustedSPLMint("mainnet-beta", "FAKE"); ok {
+		t.Fatal("unknown SPL asset must be rejected")
+	}
+	tokens := TrustedSPLTokens("mainnet-beta")
+	if len(tokens) != 2 || tokens[0].Asset != "USDC" || tokens[1].Asset != "USDT" {
+		t.Fatalf("unexpected TrustedSPLTokens: %+v", tokens)
+	}
+}

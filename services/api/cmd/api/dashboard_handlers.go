@@ -41,6 +41,10 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 	if recentSolTxs == nil {
 		recentSolTxs = []repository.ChainTransactionItem{}
 	}
+	recentEVMTxs, _ := s.repo.ListEVMWalletTransactions(r.Context(), u.MerchantID, "hyperevm", s.cfg.HypeNetwork, 10)
+	if recentEVMTxs == nil {
+		recentEVMTxs = []repository.EVMWalletTxRecord{}
+	}
 	recentInvoices, _ := s.repo.ListWalletInvoices(r.Context(), u.MerchantID, wallet.ID, s.cfg.Network, "", 8)
 	if recentInvoices == nil {
 		recentInvoices = []repository.InvoiceRecord{}
@@ -63,6 +67,7 @@ func (s *Server) handleDashboardOverview(w http.ResponseWriter, r *http.Request)
 		"invoice_counts":          invCounts,
 		"recent_txs":              recentTxs,
 		"recent_solana_txs":       recentSolTxs,
+		"recent_evm_txs":          recentEVMTxs,
 		"recent_invoices":         recentInvoices,
 	})
 }
@@ -73,11 +78,16 @@ func (s *Server) handleListTransactions(w http.ResponseWriter, r *http.Request) 
 	if solTxs == nil {
 		solTxs = []repository.ChainTransactionItem{}
 	}
+	evmTxs, _ := s.repo.ListEVMWalletTransactions(r.Context(), u.MerchantID, "hyperevm", s.cfg.HypeNetwork, 100)
+	if evmTxs == nil {
+		evmTxs = []repository.EVMWalletTxRecord{}
+	}
 	wallet, err := s.repo.GetWalletByUserAndNetwork(r.Context(), u.UserID, s.cfg.Network)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"transactions":        []any{},
 			"solana_transactions": solTxs,
+			"evm_transactions":    evmTxs,
 		})
 		return
 	}
@@ -92,6 +102,7 @@ func (s *Server) handleListTransactions(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"transactions":        txs,
 		"solana_transactions": solTxs,
+		"evm_transactions":    evmTxs,
 	})
 }
 
@@ -166,6 +177,27 @@ func (s *Server) handleDashboardCreateInvoice(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusCreated, map[string]any{"invoice": solRec})
 		return
 	}
+	if strings.EqualFold(strings.TrimSpace(req.Chain), "hyperevm") || strings.EqualFold(strings.TrimSpace(req.Asset), "HYPE") {
+		hypeRec, status, errCode, errMsg := s.handleCreateHyperEVMInvoiceCore(r, repository.CreateMultiChainInvoiceInput{
+			MerchantID:      u.MerchantID,
+			UserID:          u.UserID,
+			ExternalID:      req.ExternalID,
+			Network:         req.Network,
+			Asset:           "HYPE",
+			ExpectedDisplay: amtStr,
+			Description:     req.Description,
+			SuccessURL:      req.SuccessURL,
+			CancelURL:       req.CancelURL,
+		})
+		if errCode != "" {
+			writeError(w, status, errCode, errMsg)
+			return
+		}
+		hypeRec.QR = repository.BuildPaymentURI(hypeRec.Chain, hypeRec.Network, hypeRec.ReceivingAddress, hypeRec.Asset, hypeRec.ExpectedAmountDisplay, hypeRec.TokenMint)
+		hypeRec.InvoiceURL = strings.TrimRight(s.cfg.PublicBaseURL, "/") + "/checkout/" + hypeRec.PublicID
+		writeJSON(w, http.StatusCreated, map[string]any{"invoice": hypeRec})
+		return
+	}
 
 	rec, err := s.invoiceSvc.Create(r.Context(), invoice.CreateRequest{
 		MerchantID:  u.MerchantID,
@@ -202,7 +234,7 @@ func (s *Server) handleDashboardGetInvoice(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusNotFound, "not_found", "Invoice not found")
 		return
 	}
-	mcRec.QR = repository.BuildSolanaPayURI(mcRec.ReceivingAddress, mcRec.Asset, mcRec.ExpectedAmountDisplay, mcRec.TokenMint, mcRec.ReferencePubkey)
+	mcRec.QR = repository.BuildPaymentURI(mcRec.Chain, mcRec.Network, mcRec.ReceivingAddress, mcRec.Asset, mcRec.ExpectedAmountDisplay, mcRec.TokenMint, mcRec.ReferencePubkey)
 	mcRec.InvoiceURL = strings.TrimRight(s.cfg.PublicBaseURL, "/") + "/checkout/" + mcRec.PublicID
 	writeJSON(w, http.StatusOK, map[string]any{"invoice": mcRec})
 }

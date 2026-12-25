@@ -50,6 +50,14 @@ type Config struct {
 	SolTritonWSURL       string
 	SolMaxSlotLag        uint64
 	SolWebhookSecret     string
+
+	// Multi-provider HyperEVM (HYPE) infrastructure settings (NO local validator)
+	HypeProviderMode  string // "multi" | "disabled"
+	HypeNetwork       string // "mainnet" | "testnet"
+	HypePrimaryRPCURL string
+	HypeBackupRPCURL  string
+	HypeMaxBlockLag   uint64
+
 	ChainEventWorkers    int
 	ChainEventQueueSize  int
 	ChainReconcileEnable bool
@@ -255,6 +263,13 @@ func Load() (Config, error) {
 		SolTritonWSURL:       strings.TrimSpace(getEnv("SOL_TRITON_WS_URL", "")),
 		SolMaxSlotLag:        uint64(getEnvInt("SOL_MAX_SLOT_LAG", 150, 1)),
 		SolWebhookSecret:     strings.TrimSpace(getEnv("SOL_WEBHOOK_SECRET", "")),
+
+		HypeProviderMode:  strings.ToLower(strings.TrimSpace(getEnv("HYPE_PROVIDER_MODE", defaultHypeMode(network)))),
+		HypeNetwork:       normalizeHypeNetworkConfig(getEnv("HYPE_NETWORK", defaultHypeNetwork(network))),
+		HypePrimaryRPCURL: strings.TrimRight(getEnv("HYPE_PRIMARY_RPC_URL", ""), "/"),
+		HypeBackupRPCURL:  strings.TrimRight(getEnv("HYPE_BACKUP_RPC_URL", ""), "/"),
+		HypeMaxBlockLag:   uint64(getEnvInt("HYPE_MAX_BLOCK_LAG", 50, 1)),
+
 		ChainEventWorkers:    getEnvInt("CHAIN_EVENT_WORKERS", 4, 1),
 		ChainEventQueueSize:  getEnvInt("CHAIN_EVENT_QUEUE_SIZE", 512, 16),
 		ChainReconcileEnable: !strings.EqualFold(getEnv("CHAIN_RECONCILIATION_ENABLED", "true"), "false"),
@@ -331,6 +346,25 @@ func Load() (Config, error) {
 		}
 	}
 
+	// Populate safe public default RPCs for HyperEVM when enabled without explicit overrides.
+	if cfg.HypeProviderMode == "multi" {
+		if cfg.HypeNetwork == "mainnet" {
+			if cfg.HypePrimaryRPCURL == "" {
+				cfg.HypePrimaryRPCURL = "https://rpc.hyperliquid.xyz/evm"
+			}
+			if cfg.HypeBackupRPCURL == "" {
+				cfg.HypeBackupRPCURL = "https://hyperliquid.drpc.org"
+			}
+		} else {
+			if cfg.HypePrimaryRPCURL == "" {
+				cfg.HypePrimaryRPCURL = "https://rpc.hyperliquid-testnet.xyz/evm"
+			}
+			if cfg.HypeBackupRPCURL == "" {
+				cfg.HypeBackupRPCURL = "https://hyperliquid-testnet.drpc.org"
+			}
+		}
+	}
+
 	if network != "regtest" {
 		isLocalSignet := network == "signet" && (strings.HasPrefix(cfg.AllowedOrigin, "http://localhost") || strings.HasPrefix(cfg.AllowedOrigin, "http://127.0.0.1"))
 		if cfg.AllowedOrigin == "" || cfg.AllowedOrigin == "*" || (!strings.HasPrefix(cfg.AllowedOrigin, "https://") && !isLocalSignet) {
@@ -385,6 +419,29 @@ func normalizeSolNetworkConfig(raw string) string {
 		return "mainnet-beta"
 	default:
 		return "devnet"
+	}
+}
+
+func defaultHypeMode(btcNetwork string) string {
+	if btcNetwork == "regtest" {
+		return "disabled"
+	}
+	return "multi"
+}
+
+func defaultHypeNetwork(btcNetwork string) string {
+	if btcNetwork == "mainnet" {
+		return "mainnet"
+	}
+	return "testnet"
+}
+
+func normalizeHypeNetworkConfig(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "mainnet", "main":
+		return "mainnet"
+	default:
+		return "testnet"
 	}
 }
 

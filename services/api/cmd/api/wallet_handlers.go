@@ -223,6 +223,7 @@ func (s *Server) handleActivateWallet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_ = s.repo.SyncActiveSolanaWalletForMaster(r.Context(), u.UserID, active.ID, active.MasterFingerprint)
+	_ = s.repo.SyncActiveEVMWalletForMaster(r.Context(), u.UserID, active.ID, active.MasterFingerprint)
 
 	wallets, _ := s.repo.ListWalletsByUserAndNetwork(r.Context(), u.UserID, s.cfg.Network)
 	if wallets == nil {
@@ -261,6 +262,7 @@ func (s *Server) handleDeleteWallet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_ = s.repo.SyncActiveSolanaWalletForMaster(r.Context(), u.UserID, active.ID, active.MasterFingerprint)
+	_ = s.repo.SyncActiveEVMWalletForMaster(r.Context(), u.UserID, active.ID, active.MasterFingerprint)
 
 	wallets, _ := s.repo.ListWalletsByUserAndNetwork(r.Context(), u.UserID, s.cfg.Network)
 	if wallets == nil {

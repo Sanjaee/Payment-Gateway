@@ -37,6 +37,7 @@ type Server struct {
 	rpc               *bitcoin.RPCClient
 	providerMgr       *provider.Manager
 	solMgr            *provider.SolanaManager
+	hypeMgr           *provider.HyperEVMManager
 	ratesSvc          *rates.Service
 	priceFeed         *rates.PriceFeed
 	invoiceSvc        *invoice.Service
@@ -88,6 +89,7 @@ func (s *Server) Router() http.Handler {
 	r.Get("/health", s.handleHealth)
 	r.Get("/health/bitcoin", s.handleHealthBitcoin)
 	r.Get("/health/solana", s.handleHealthSolana)
+	r.Get("/health/hyperevm", s.handleHealthHyperEVM)
 	r.Get("/health/providers", s.handleHealthProviders)
 	r.Get("/metrics", s.handleMetrics)
 	r.Post("/api/v1/webhooks/solana", s.handleSolanaProviderWebhook)
@@ -149,6 +151,10 @@ func (s *Server) Router() http.Handler {
 		ar.Get("/api/v1/solana/wallets", s.handleListSolanaWallets)
 		ar.Get("/api/v1/solana/blockhash", s.handleSolanaLatestBlockhash)
 		ar.With(s.rateLimitByUser("withdraw", 10, time.Minute)).Post("/api/v1/solana/broadcast", s.handleSolanaBroadcast)
+		ar.Post("/api/v1/hyperevm/wallets/register", s.handleRegisterHyperEVMWallet)
+		ar.Get("/api/v1/hyperevm/wallets", s.handleListHyperEVMWallets)
+		ar.Get("/api/v1/hyperevm/fee-params", s.handleHyperEVMFeeParams)
+		ar.With(s.rateLimitByUser("withdraw", 10, time.Minute)).Post("/api/v1/hyperevm/broadcast", s.handleHyperEVMBroadcast)
 		ar.Get("/api/v1/multi-chain/balances", s.handleListMultiChainBalances)
 		ar.Get("/api/v1/multi-chain/invoices", s.handleListMultiChainInvoices)
 

@@ -13,6 +13,7 @@ import (
 	"btc-gateway/api/internal/rates"
 	"btc-gateway/api/internal/repository"
 	"btc-gateway/api/internal/security"
+	"btc-gateway/api/internal/solana"
 	"btc-gateway/api/internal/withdrawal"
 
 	"github.com/go-chi/chi/v5"
@@ -32,7 +33,7 @@ func (s *Server) attachUSDQuote(resp map[string]any, asset string, amount float6
 		if ap.Source != "" {
 			src = ap.Source
 		}
-	} else if sym == "USDC" {
+	} else if sym == "USDC" || sym == "USDT" {
 		rate = 1.0
 		src = "peg"
 	}
@@ -64,18 +65,30 @@ func resolveInvoiceTarget(code, chain, asset, currency string) (resolvedChain, r
 			return "solana", "SOL", "SOL", nil
 		case "USDC", "USDC_SOL", "USDC_SPL":
 			return "solana", "USDC", "USDC_SOL", nil
+		case "USDT", "USDT_SOL", "USDT_SPL":
+			return "solana", "USDT", "USDT_SOL", nil
+		case "HYPE", "HYPE_HYPEREVM", "HYPEREVM":
+			return "hyperevm", "HYPE", "HYPE", nil
 		default:
-			return "", "", "", fmt.Errorf("unsupported currency code %q (supported: BTC, SOL, USDC_SOL)", code)
+			return "", "", "", fmt.Errorf("unsupported currency code %q (supported: BTC, SOL, USDC_SOL, USDT_SOL, HYPE)", code)
 		}
 	}
 
-	if ch != "" && ch != "bitcoin" && ch != "solana" {
-		return "", "", "", errors.New("chain must be bitcoin or solana")
+	if ch != "" && ch != "bitcoin" && ch != "solana" && ch != "hyperevm" {
+		return "", "", "", errors.New("chain must be bitcoin, solana, or hyperevm")
 	}
 
 	candidate := a
 	if candidate == "" {
 		candidate = cur
+	}
+	if ch == "hyperevm" {
+		switch candidate {
+		case "", "HYPE", "HYPE_HYPEREVM":
+			return "hyperevm", "HYPE", "HYPE", nil
+		default:
+			return "", "", "", fmt.Errorf("unsupported HyperEVM asset %q (supported: HYPE)", candidate)
+		}
 	}
 	if ch == "solana" {
 		switch candidate {
@@ -83,8 +96,10 @@ func resolveInvoiceTarget(code, chain, asset, currency string) (resolvedChain, r
 			return "solana", "SOL", "SOL", nil
 		case "USDC", "USDC_SOL", "USDC_SPL":
 			return "solana", "USDC", "USDC_SOL", nil
+		case "USDT", "USDT_SOL", "USDT_SPL":
+			return "solana", "USDT", "USDT_SOL", nil
 		default:
-			return "", "", "", fmt.Errorf("unsupported Solana asset %q (supported: SOL, USDC)", candidate)
+			return "", "", "", fmt.Errorf("unsupported Solana asset %q (supported: SOL, USDC, USDT)", candidate)
 		}
 	}
 
@@ -95,6 +110,10 @@ func resolveInvoiceTarget(code, chain, asset, currency string) (resolvedChain, r
 		return "solana", "SOL", "SOL", nil
 	case "USDC", "USDC_SOL", "USDC_SPL":
 		return "solana", "USDC", "USDC_SOL", nil
+	case "USDT", "USDT_SOL", "USDT_SPL":
+		return "solana", "USDT", "USDT_SOL", nil
+	case "HYPE", "HYPE_HYPEREVM", "HYPEREVM":
+		return "hyperevm", "HYPE", "HYPE", nil
 	default:
 		return "bitcoin", candidate, candidate, nil
 	}
@@ -115,9 +134,9 @@ type coinSpec struct {
 
 func currencySpecForAsset(asset string) coinSpec {
 	switch strings.ToUpper(strings.TrimSpace(asset)) {
-	case "SOL":
+	case "SOL", "HYPE":
 		return coinSpec{Decimals: 9, MinUnits: 100_000, MinFrac: 9}
-	case "USDC":
+	case "USDC", "USDT":
 		return coinSpec{Decimals: 6, MinUnits: 10_000, MinFrac: 2}
 	default:
 		return coinSpec{Decimals: 8, MinUnits: 546, MinFrac: 8}
@@ -134,7 +153,7 @@ func cleanRawJSONString(raw json.RawMessage) string {
 
 func (s *Server) lookupAssetUSD(asset string) (float64, string) {
 	sym := strings.ToUpper(strings.TrimSpace(asset))
-	if sym == "USDC" {
+	if sym == "USDC" || sym == "USDT" {
 		return 1.0, "peg"
 	}
 	if s.priceFeed == nil {
@@ -303,7 +322,83 @@ func (s *Server) buildCurrencyCatalogFromSnapshot(solanaEnabled bool, onlyEnable
 	}
 	applyUSDCalculation(usdcEntry, "USDC", amountUSDStr, 1.0)
 
-	all := []map[string]any{btcEntry, solEntry, usdcEntry}
+	usdtMint, _, _ := solana.TrustedUSDTMint(s.cfg.SolNetwork)
+	usdtEntry := map[string]any{
+		"code":                  "USDT_SOL",
+		"currency":              "USDT",
+		"cid":                   "USDT",
+		"symbol":                "USDT",
+		"name":                  "Tether USD (Solana SPL)",
+		"chain":                 "solana",
+		"network":               s.cfg.SolNetwork,
+		"asset":                 "USDT",
+		"decimals":              6,
+		"min_amount":            "0.01",
+		"token_mint":            usdtMint,
+		"price_usd":             "1.00",
+		"price_usd_numeric":     1.0,
+		"change_24h_pct":        0.0,
+		"price_source":          "peg",
+		"white_label_supported": true,
+		"enabled":               solanaEnabled,
+		"icon":                  "",
+		"whitelabel_request": map[string]any{
+			"endpoint": "/v1/invoices",
+			"method":   "POST",
+			"code":     "USDT_SOL",
+			"currency": "USDT",
+			"chain":    "solana",
+			"asset":    "USDT",
+			"mode":     "whitelabel",
+		},
+	}
+	applyUSDCalculation(usdtEntry, "USDT", amountUSDStr, 1.0)
+
+	var hypeUSD, hypeChg float64
+	var hypeSrc string
+	if ap, ok := snap.Assets["HYPE"]; ok && ap.USD > 0 {
+		hypeUSD = ap.USD
+		hypeChg = ap.Change24hPct
+		hypeSrc = ap.Source
+	}
+	hypeEnabled := s.hypeMgr != nil && s.hypeMgr.Mode() != "disabled"
+	hypeNet := s.cfg.HypeNetwork
+	if hypeNet == "" {
+		hypeNet = "testnet"
+	}
+	hypeEntry := map[string]any{
+		"code":                  "HYPE",
+		"currency":              "HYPE",
+		"cid":                   "HYPE",
+		"symbol":                "HYPE",
+		"name":                  "Hyperliquid (HyperEVM)",
+		"chain":                 "hyperevm",
+		"network":               hypeNet,
+		"asset":                 "HYPE",
+		"decimals":              9,
+		"min_amount":            "0.000100000",
+		"change_24h_pct":        hypeChg,
+		"price_source":          hypeSrc,
+		"white_label_supported": true,
+		"enabled":               hypeEnabled,
+		"icon":                  "",
+		"whitelabel_request": map[string]any{
+			"endpoint": "/v1/invoices",
+			"method":   "POST",
+			"code":     "HYPE",
+			"currency": "HYPE",
+			"chain":    "hyperevm",
+			"asset":    "HYPE",
+			"mode":     "whitelabel",
+		},
+	}
+	if hypeUSD > 0 {
+		hypeEntry["price_usd"] = fmt.Sprintf("%.2f", hypeUSD)
+		hypeEntry["price_usd_numeric"] = hypeUSD
+	}
+	applyUSDCalculation(hypeEntry, "HYPE", amountUSDStr, hypeUSD)
+
+	all := []map[string]any{btcEntry, solEntry, usdcEntry, usdtEntry, hypeEntry}
 	currencies := make([]map[string]any, 0, len(all))
 	normFilter := strings.ToUpper(strings.TrimSpace(filterCode))
 	for _, entry := range all {
@@ -484,6 +579,66 @@ func (s *Server) handleGatewayCreateInvoice(w http.ResponseWriter, r *http.Reque
 		lockedUSDAmount = conv.QuoteAmountUSD
 		lockedUSDRate = priceUSD
 		lockedUSDSource = priceSrc
+	}
+	if chainCode == "hyperevm" {
+		mode := strings.ToLower(strings.TrimSpace(req.Mode))
+		if mode != "" && mode != "invoice" && mode != "whitelabel" {
+			writeError(w, http.StatusBadRequest, "invalid_mode", "mode must be 'invoice' or 'whitelabel'")
+			return
+		}
+		isWhiteLabel := req.WhiteLabel || mode == "whitelabel"
+		if isWhiteLabel {
+			mode = "whitelabel"
+		} else {
+			mode = "invoice"
+		}
+		hypeRec, status, errCode, errMsg := s.handleCreateHyperEVMInvoiceCore(r, repository.CreateMultiChainInvoiceInput{
+			MerchantID:      apiKey.MerchantID,
+			UserID:          apiKey.UserID,
+			ExternalID:      req.ExternalID,
+			Network:         req.Network,
+			Asset:           "HYPE",
+			ExpectedDisplay: amtStr,
+			Description:     req.Description,
+			SuccessURL:      req.SuccessURL,
+			CancelURL:       req.CancelURL,
+			Metadata:        req.Metadata,
+		})
+		if errCode != "" {
+			writeError(w, status, errCode, errMsg)
+			return
+		}
+		resp := map[string]any{
+			"id":                hypeRec.PublicID,
+			"external_id":       hypeRec.ExternalID,
+			"mode":              mode,
+			"code":              "HYPE",
+			"currency":          "HYPE",
+			"chain":             hypeRec.Chain,
+			"network":           hypeRec.Network,
+			"asset":             hypeRec.Asset,
+			"amount":            hypeRec.ExpectedAmountDisplay,
+			"amount_units":      hypeRec.ExpectedAmountUnits,
+			"decimals":          hypeRec.Decimals,
+			"receiving_address": hypeRec.ReceivingAddress,
+			"status":            hypeRec.Status,
+			"expires_at":        hypeRec.ExpiresAt,
+		}
+		if lockedUSDAmount != "" {
+			resp["usd_amount"] = lockedUSDAmount
+			resp["usd_rate"] = lockedUSDRate
+			resp["usd_source"] = lockedUSDSource
+			resp["quote_currency"] = "USD"
+		} else if amtFloat, pErr := strconv.ParseFloat(hypeRec.ExpectedAmountDisplay, 64); pErr == nil && amtFloat > 0 {
+			s.attachUSDQuote(resp, "HYPE", amtFloat)
+		}
+		if isWhiteLabel {
+			resp["qr"] = repository.BuildPaymentURI(hypeRec.Chain, hypeRec.Network, hypeRec.ReceivingAddress, hypeRec.Asset, hypeRec.ExpectedAmountDisplay, hypeRec.TokenMint)
+		} else {
+			resp["invoice_url"] = strings.TrimRight(s.cfg.PublicBaseURL, "/") + "/checkout/" + hypeRec.PublicID
+		}
+		writeJSON(w, http.StatusCreated, resp)
+		return
 	}
 	if chainCode == "solana" {
 		mode := strings.ToLower(strings.TrimSpace(req.Mode))
@@ -693,7 +848,7 @@ func (s *Server) handleGatewayGetInvoice(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if isWL {
-		mcRec.QR = repository.BuildSolanaPayURI(mcRec.ReceivingAddress, mcRec.Asset, mcRec.ExpectedAmountDisplay, mcRec.TokenMint, mcRec.ReferencePubkey)
+		mcRec.QR = repository.BuildPaymentURI(mcRec.Chain, mcRec.Network, mcRec.ReceivingAddress, mcRec.Asset, mcRec.ExpectedAmountDisplay, mcRec.TokenMint, mcRec.ReferencePubkey)
 	} else {
 		mcRec.InvoiceURL = strings.TrimRight(s.cfg.PublicBaseURL, "/") + "/checkout/" + mcRec.PublicID
 	}
@@ -701,6 +856,8 @@ func (s *Server) handleGatewayGetInvoice(w http.ResponseWriter, r *http.Request)
 		code := mcRec.Asset
 		if strings.EqualFold(mcRec.Asset, "USDC") {
 			code = "USDC_SOL"
+		} else if strings.EqualFold(mcRec.Asset, "USDT") {
+			code = "USDT_SOL"
 		}
 		payload["code"] = code
 		payload["currency"] = mcRec.Asset

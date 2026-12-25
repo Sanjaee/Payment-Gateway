@@ -164,7 +164,15 @@ func main() {
 		}()
 	}
 
+	hypeMgr, err := provider.BuildHyperEVMManagerFromConfig(cfg, logger)
+	if err != nil {
+		logger.Error("hyperevm_provider_manager_init_failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	go hypeMgr.RunHealthLoop(ctx)
+
 	srv := NewServer(cfg, repo, redisClient, localRPC, providerMgr, solMgr, ratesSvc, priceFeed, invoiceSvc, withdrawSvc, hub, logger)
+	srv.hypeMgr = hypeMgr
 	handler := observability.HTTPMiddleware(logger)(srv.Router())
 
 	httpServer := &http.Server{

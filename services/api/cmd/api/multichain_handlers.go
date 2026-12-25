@@ -149,21 +149,45 @@ func (s *Server) handleListSolanaWallets(w http.ResponseWriter, r *http.Request)
 	activeBTC, btcErr := s.repo.GetWalletByUserAndNetwork(r.Context(), u.UserID, s.cfg.Network)
 	hasBTC := btcErr == nil
 
-	// Enrich with cached/live SOL & USDC balances when SolanaManager has healthy providers.
+	// Enrich with cached/live SOL, USDC & USDT balances when SolanaManager has healthy providers.
 	type enrichedWallet struct {
 		repository.SolanaWalletRecord
 		SOLBalanceUnits  int64  `json:"sol_balance_lamports"`
 		SOLBalance       string `json:"sol_balance"`
 		USDCBalanceUnits int64  `json:"usdc_balance_units"`
 		USDCBalance      string `json:"usdc_balance"`
+		USDCMint         string `json:"usdc_mint,omitempty"`
+		USDCATA          string `json:"usdc_ata,omitempty"`
+		USDTBalanceUnits int64  `json:"usdt_balance_units"`
+		USDTBalance      string `json:"usdt_balance"`
+		USDTMint         string `json:"usdt_mint,omitempty"`
+		USDTATA          string `json:"usdt_ata,omitempty"`
 	}
 	out := make([]enrichedWallet, 0, len(wallets))
 	var paired *enrichedWallet
 	var legacyFallback *enrichedWallet
 	usdcMint, usdcDec, hasUSDC := solana.TrustedUSDCMint(s.cfg.SolNetwork)
+	usdtMint, usdtDec, hasUSDT := solana.TrustedUSDTMint(s.cfg.SolNetwork)
 
 	for _, wRec := range wallets {
-		ew := enrichedWallet{SolanaWalletRecord: wRec, SOLBalance: "0.000000000", USDCBalance: "0.000000"}
+		ew := enrichedWallet{
+			SolanaWalletRecord: wRec,
+			SOLBalance:         "0.000000000",
+			USDCBalance:        "0.000000",
+			USDTBalance:        "0.000000",
+		}
+		if hasUSDC {
+			ew.USDCMint = usdcMint
+			if ata, aErr := solana.DeriveAssociatedTokenAddress(wRec.PublicAddress, usdcMint); aErr == nil {
+				ew.USDCATA = ata
+			}
+		}
+		if hasUSDT {
+			ew.USDTMint = usdtMint
+			if ata, aErr := solana.DeriveAssociatedTokenAddress(wRec.PublicAddress, usdtMint); aErr == nil {
+				ew.USDTATA = ata
+			}
+		}
 		if s.solMgr != nil && s.solMgr.Snapshot().HealthyCount > 0 {
 			if lamports, bErr := s.solMgr.GetBalance(r.Context(), wRec.PublicAddress, solana.CommitmentConfirmed); bErr == nil {
 				ew.SOLBalanceUnits = lamports
@@ -179,6 +203,17 @@ func (s *Server) handleListSolanaWallets(w http.ResponseWriter, r *http.Request)
 					ew.USDCBalanceUnits = totalUSDC
 					ew.USDCBalance = solana.FormatBaseUnits(totalUSDC, usdcDec)
 					_ = s.repo.UpsertTokenBalance(r.Context(), u.MerchantID, wRec.ID, "solana", s.cfg.SolNetwork, "USDC", usdcMint, usdcDec, totalUSDC, totalUSDC)
+				}
+			}
+			if hasUSDT {
+				if accts, tErr := s.solMgr.GetTokenAccountsByOwner(r.Context(), wRec.PublicAddress, usdtMint, solana.CommitmentConfirmed); tErr == nil {
+					var totalUSDT int64
+					for _, a := range accts {
+						totalUSDT += a.AmountUnits
+					}
+					ew.USDTBalanceUnits = totalUSDT
+					ew.USDTBalance = solana.FormatBaseUnits(totalUSDT, usdtDec)
+					_ = s.repo.UpsertTokenBalance(r.Context(), u.MerchantID, wRec.ID, "solana", s.cfg.SolNetwork, "USDT", usdtMint, usdtDec, totalUSDT, totalUSDT)
 				}
 			}
 		}
@@ -250,8 +285,8 @@ func (s *Server) handleListMultiChainBalances(w http.ResponseWriter, r *http.Req
 func (s *Server) handleListMultiChainInvoices(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.SessionUserFromContext(r.Context())
 	chain := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("chain")))
-	if chain != "" && chain != "bitcoin" && chain != "solana" {
-		writeError(w, http.StatusBadRequest, "invalid_chain", "chain must be bitcoin or solana")
+	if chain != "" && chain != "bitcoin" && chain != "solana" && chain != "hyperevm" {
+		writeError(w, http.StatusBadRequest, "invalid_chain", "chain must be bitcoin, solana, or hyperevm")
 		return
 	}
 	list, err := s.repo.ListMerchantMultiChainInvoices(r.Context(), u.MerchantID, chain, 100)
@@ -262,7 +297,7 @@ func (s *Server) handleListMultiChainInvoices(w http.ResponseWriter, r *http.Req
 	baseURL := strings.TrimRight(s.cfg.PublicBaseURL, "/")
 	for i := range list {
 		list[i].InvoiceURL = baseURL + "/checkout/" + list[i].PublicID
-		list[i].QR = repository.BuildSolanaPayURI(list[i].ReceivingAddress, list[i].Asset, list[i].ExpectedAmountDisplay, list[i].TokenMint, list[i].ReferencePubkey)
+		list[i].QR = repository.BuildPaymentURI(list[i].Chain, list[i].Network, list[i].ReceivingAddress, list[i].Asset, list[i].ExpectedAmountDisplay, list[i].TokenMint, list[i].ReferencePubkey)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"invoices": list})
 }
@@ -286,14 +321,14 @@ func (s *Server) handleCreateSolanaInvoiceCore(
 	switch asset {
 	case "SOL":
 		decimals = 9
-	case "USDC":
+	case "USDC", "USDT":
 		var ok bool
-		mint, decimals, ok = solana.TrustedUSDCMint(normNet)
+		mint, decimals, ok = solana.TrustedSPLMint(normNet, asset)
 		if !ok {
-			return repository.PaymentInvoiceRecord{}, http.StatusBadRequest, "unsupported_asset", "USDC is not configured for this Solana network"
+			return repository.PaymentInvoiceRecord{}, http.StatusBadRequest, "unsupported_asset", asset + " is not configured for this Solana network"
 		}
 	default:
-		return repository.PaymentInvoiceRecord{}, http.StatusBadRequest, "unsupported_asset", "Only SOL and USDC assets are supported on Solana"
+		return repository.PaymentInvoiceRecord{}, http.StatusBadRequest, "unsupported_asset", "Only SOL, USDC, and USDT assets are supported on Solana"
 	}
 
 	units, err := solana.AmountToBaseUnits(mRec.ExpectedDisplay, decimals)
@@ -309,7 +344,7 @@ func (s *Server) handleCreateSolanaInvoiceCore(
 
 	solWallet, err := s.repo.GetActiveSolanaWalletForMerchant(r.Context(), mRec.MerchantID, normNet)
 	if err != nil {
-		return repository.PaymentInvoiceRecord{}, http.StatusBadRequest, "missing_solana_wallet", "Register a non-custodial Solana wallet before creating SOL/USDC invoices"
+		return repository.PaymentInvoiceRecord{}, http.StatusBadRequest, "missing_solana_wallet", "Register a non-custodial Solana wallet before creating SOL/USDC/USDT invoices"
 	}
 
 	refPubkey, err := solana.GenerateReferencePubkey()
@@ -441,14 +476,20 @@ func (s *Server) handleSolanaBroadcast(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		Asset               string `json:"asset"`
 		TxBase64            string `json:"tx_base64"`
 		To                  string `json:"to_address"`
 		Lamports            int64  `json:"lamports"`
+		AmountUnits         int64  `json:"amount_units"`
 		PlatformFeeLamports int64  `json:"platform_fee_lamports"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "Invalid request body")
 		return
+	}
+	asset := strings.ToUpper(strings.TrimSpace(req.Asset))
+	if asset == "" {
+		asset = "SOL"
 	}
 	rawB64 := strings.TrimSpace(req.TxBase64)
 	if rawB64 == "" || len(rawB64) > 4096 {
@@ -463,6 +504,86 @@ func (s *Server) handleSolanaBroadcast(w http.ResponseWriter, r *http.Request) {
 	dest := strings.TrimSpace(req.To)
 	if err := solana.ValidateAddress(dest); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_destination", "Invalid destination Solana address")
+		return
+	}
+
+	if asset == "USDC" || asset == "USDT" {
+		mint, decimals, ok := solana.TrustedSPLMint(s.cfg.SolNetwork, asset)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "unsupported_asset", asset+" is not configured for this Solana network")
+			return
+		}
+		if req.AmountUnits < 10_000 {
+			writeError(w, http.StatusBadRequest, "min_withdrawal_not_met", fmt.Sprintf("Minimum %s withdrawal is 0.01 %s", asset, asset))
+			return
+		}
+		if _, vErr := solana.VerifySignedSPLWithdrawalTx(rawBytes, dest, mint, uint8(decimals), req.AmountUnits); vErr != nil {
+			writeError(w, http.StatusBadRequest, "spl_tx_verification_failed", vErr.Error())
+			return
+		}
+		sig, bErr := s.solMgr.SendTransaction(r.Context(), rawB64)
+		if bErr != nil {
+			writeError(w, http.StatusBadGateway, "broadcast_failed", bErr.Error())
+			return
+		}
+		amtDisplay := solana.FormatBaseUnits(req.AmountUnits, decimals)
+		_ = s.repo.InsertAudit(r.Context(), repository.AuditLogInput{
+			UserID:       &u.UserID,
+			MerchantID:   &u.MerchantID,
+			Network:      s.cfg.Network,
+			ActorType:    "user",
+			ActorID:      u.UserID.String(),
+			Action:       "solana_spl_withdrawal.broadcast",
+			ResourceType: "solana_tx",
+			ResourceID:   sig,
+			IPAddress:    s.clientIPString(r),
+			UserAgent:    r.UserAgent(),
+			Metadata:     map[string]any{"sol_network": s.cfg.SolNetwork, "asset": asset, "token_mint": mint, "amount_units": req.AmountUnits, "to_address": dest},
+		})
+		if solWallet, wErr := s.repo.GetActiveSolanaWalletForMerchant(r.Context(), u.MerchantID, s.cfg.SolNetwork); wErr == nil {
+			_ = s.repo.UpsertSolanaWalletTransaction(r.Context(), repository.SolanaWalletTxInput{
+				MerchantID:          u.MerchantID,
+				WalletID:            solWallet.ID,
+				Network:             s.cfg.SolNetwork,
+				TxID:                sig,
+				Asset:               asset,
+				TokenMint:           mint,
+				Decimals:            decimals,
+				Direction:           "outgoing",
+				AmountUnits:         req.AmountUnits,
+				AmountDisplay:       amtDisplay,
+				Address:             dest,
+				CounterpartyAddress: solWallet.PublicAddress,
+				Status:              "broadcast",
+				BlockTime:           time.Now().UTC(),
+			})
+		}
+		_ = s.repo.NotifyEvent(r.Context(), map[string]any{
+			"event":       "solana.withdrawal.broadcast",
+			"chain":       "solana",
+			"network":     s.cfg.SolNetwork,
+			"merchant_id": u.MerchantID.String(),
+			"timestamp":   time.Now().UTC().Format(time.RFC3339),
+			"data": map[string]any{
+				"signature":      sig,
+				"asset":          asset,
+				"token_mint":     mint,
+				"direction":      "outgoing",
+				"amount_units":   req.AmountUnits,
+				"amount_display": amtDisplay,
+				"to_address":     dest,
+			},
+		})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"signature":  sig,
+			"network":    s.cfg.SolNetwork,
+			"asset":      asset,
+			"token_mint": mint,
+		})
+		return
+	}
+	if asset != "SOL" {
+		writeError(w, http.StatusBadRequest, "unsupported_asset", "Only SOL, USDC, and USDT withdrawals are supported on Solana")
 		return
 	}
 	if req.Lamports <= 0 {

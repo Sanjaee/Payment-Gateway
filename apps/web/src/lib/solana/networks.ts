@@ -6,6 +6,8 @@ export interface SolanaNetworkConfig {
   isTestnet: boolean;
   usdcMint: string;
   usdcDecimals: number;
+  usdtMint: string;
+  usdtDecimals: number;
   explorerBaseUrl: string;
 }
 
@@ -16,6 +18,8 @@ export const SOLANA_NETWORKS: Record<SolanaNetwork, SolanaNetworkConfig> = {
     isTestnet: false,
     usdcMint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
     usdcDecimals: 6,
+    usdtMint: 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB',
+    usdtDecimals: 6,
     explorerBaseUrl: 'https://solscan.io'
   },
   devnet: {
@@ -24,6 +28,8 @@ export const SOLANA_NETWORKS: Record<SolanaNetwork, SolanaNetworkConfig> = {
     isTestnet: true,
     usdcMint: '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU',
     usdcDecimals: 6,
+    usdtMint: 'EJwZgeZrdC8TXTQbQBoL6bfuAnFUUy1PVCMB4DYPzVaS',
+    usdtDecimals: 6,
     explorerBaseUrl: 'https://solscan.io'
   }
 };

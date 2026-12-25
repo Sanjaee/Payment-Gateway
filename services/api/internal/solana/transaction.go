@@ -194,9 +194,19 @@ type WalletTransferSummary struct {
 	BlockTime    int64
 }
 
-// ExtractWalletTransfers extracts net incoming or outgoing native SOL and trusted USDC SPL
-// transfers affecting walletAddr from a parsed Solana transaction.
+// ExtractWalletTransfers extracts net incoming or outgoing native SOL and a single trusted SPL token
+// transfer affecting walletAddr from a parsed Solana transaction.
 func ExtractWalletTransfers(tx *ParsedTransaction, walletAddr, usdcMint string, usdcDecimals int) []WalletTransferSummary {
+	var tokens []TrustedTokenSpec
+	if usdcMint != "" {
+		tokens = []TrustedTokenSpec{{Asset: "USDC", Mint: usdcMint, Decimals: usdcDecimals}}
+	}
+	return ExtractWalletTransfersForTokens(tx, walletAddr, tokens)
+}
+
+// ExtractWalletTransfersForTokens extracts net incoming or outgoing native SOL and any trusted SPL
+// token transfers affecting walletAddr from a parsed Solana transaction.
+func ExtractWalletTransfersForTokens(tx *ParsedTransaction, walletAddr string, tokens []TrustedTokenSpec) []WalletTransferSummary {
 	if tx == nil || tx.Meta == nil || tx.Meta.Err != nil || walletAddr == "" {
 		return nil
 	}
@@ -249,51 +259,55 @@ func ExtractWalletTransfers(tx *ParsedTransaction, walletAddr, usdcMint string, 
 		}
 	}
 
-	// Trusted USDC SPL balance delta (computed before SOL fee-only decision).
-	var hasUSDCTransfer bool
-	if usdcMint != "" {
+	// Trusted SPL balance deltas (computed before SOL fee-only decision).
+	var hasSPLTransfer bool
+	for _, tok := range tokens {
+		if tok.Mint == "" {
+			continue
+		}
 		var preSum, postSum int64
 		for _, tb := range tx.Meta.PreTokenBalances {
-			if tb.Owner == walletAddr && tb.Mint == usdcMint {
+			if tb.Owner == walletAddr && tb.Mint == tok.Mint {
 				if u, err := ParseUintAmount(tb.UITokenAmount.Amount); err == nil {
 					preSum += u
 				}
 			}
 		}
 		for _, tb := range tx.Meta.PostTokenBalances {
-			if tb.Owner == walletAddr && tb.Mint == usdcMint {
+			if tb.Owner == walletAddr && tb.Mint == tok.Mint {
 				if u, err := ParseUintAmount(tb.UITokenAmount.Amount); err == nil {
 					postSum += u
 				}
 			}
 		}
-		usdcDelta := postSum - preSum
-		if usdcDelta != 0 {
-			hasUSDCTransfer = true
+		delta := postSum - preSum
+		if delta != 0 {
+			hasSPLTransfer = true
 			dir := "incoming"
-			amt := usdcDelta
+			amt := delta
 			addr := walletAddr
 			cp := ""
-			if usdcDelta < 0 {
+			if delta < 0 {
 				dir = "outgoing"
-				amt = -usdcDelta
+				amt = -delta
 				cp = walletAddr
 			}
 			out = append(out, WalletTransferSummary{
 				Signature:    sig,
-				Asset:        "USDC",
-				TokenMint:    usdcMint,
+				Asset:        strings.ToUpper(strings.TrimSpace(tok.Asset)),
+				TokenMint:    tok.Mint,
 				Direction:    dir,
 				Address:      addr,
 				Counterparty: cp,
 				AmountUnits:  amt,
-				Decimals:     usdcDecimals,
+				Decimals:     tok.Decimals,
 				Slot:         tx.Slot,
 				FeeLamports:  tx.Meta.Fee,
 				BlockTime:    bt,
 			})
 		}
 	}
+	hasUSDCTransfer := hasSPLTransfer
 
 	// Native SOL balance delta.
 	var solDelta int64

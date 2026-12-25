@@ -87,6 +87,10 @@ services:
       SOL_QUICKNODE_WS_URL: ${SOL_QUICKNODE_WS_URL:-wss://api.devnet.solana.com}
       SOL_TRITON_RPC_URL: ${SOL_TRITON_RPC_URL:-}
       SOL_TRITON_WS_URL: ${SOL_TRITON_WS_URL:-}
+      HYPE_PROVIDER_MODE: ${HYPE_PROVIDER_MODE:-multi}
+      HYPE_NETWORK: ${HYPE_NETWORK:-testnet}
+      HYPE_PRIMARY_RPC_URL: ${HYPE_PRIMARY_RPC_URL:-https://rpc.hyperliquid-testnet.xyz/evm}
+      HYPE_BACKUP_RPC_URL: ${HYPE_BACKUP_RPC_URL:-https://hyperliquid-testnet.drpc.org}
       API_LISTEN_ADDR: :8081
       ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-http://localhost:3000}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3000}
@@ -159,6 +163,10 @@ services:
       SOL_QUICKNODE_WS_URL: ${SOL_QUICKNODE_WS_URL:-wss://api.devnet.solana.com}
       SOL_TRITON_RPC_URL: ${SOL_TRITON_RPC_URL:-}
       SOL_TRITON_WS_URL: ${SOL_TRITON_WS_URL:-}
+      HYPE_PROVIDER_MODE: ${HYPE_PROVIDER_MODE:-multi}
+      HYPE_NETWORK: ${HYPE_NETWORK:-testnet}
+      HYPE_PRIMARY_RPC_URL: ${HYPE_PRIMARY_RPC_URL:-https://rpc.hyperliquid-testnet.xyz/evm}
+      HYPE_BACKUP_RPC_URL: ${HYPE_BACKUP_RPC_URL:-https://hyperliquid-testnet.drpc.org}
       ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-http://localhost:3000}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3000}
       SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET must be set}

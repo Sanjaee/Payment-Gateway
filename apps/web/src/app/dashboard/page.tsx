@@ -20,6 +20,8 @@ import { GatewayWalletModal } from '@/components/dashboard/GatewayWalletModal';
 import { MultiChainAddressPopover } from '@/components/dashboard/MultiChainAddressPopover';
 import { SolanaDepositModal, type SolanaWalletItem } from '@/components/dashboard/SolanaDepositModal';
 import { SolanaWithdrawModal } from '@/components/dashboard/SolanaWithdrawModal';
+import { HyperEVMDepositModal, type HyperEVMWalletItem } from '@/components/dashboard/HyperEVMDepositModal';
+import { HyperEVMWithdrawModal } from '@/components/dashboard/HyperEVMWithdrawModal';
 import { WithdrawModal } from '@/components/dashboard/WithdrawModal';
 import { ChainIcon } from '@/components/ui/ChainIcon';
 import {
@@ -42,6 +44,8 @@ import {
 import type { InvoiceRecord, TransactionListItem, WalletBalances, WalletSummary } from '@/lib/api/schemas';
 import { toast } from '@/lib/stores/toastStore';
 import { useVaultStore } from '@/lib/stores/vaultStore';
+import { deriveAssociatedTokenAddress } from '@/lib/solana/address';
+import { getSolanaNetworkConfig } from '@/lib/solana/networks';
 import { formatBtcFromSats, formatDateTime, formatSats, shortHash } from '@/lib/utils';
 import {
   AlertDialog,
@@ -83,6 +87,22 @@ interface OverviewResp {
     slot_or_height: number;
     timestamp: string;
   }>;
+  recent_evm_txs?: Array<{
+    id: string;
+    chain: string;
+    network: string;
+    asset: string;
+    txid: string;
+    direction: 'incoming' | 'outgoing';
+    amount_wei: string;
+    amount_display: string;
+    address: string;
+    sender_address?: string;
+    invoice_id?: string;
+    status: string;
+    slot_or_height: number;
+    timestamp: string;
+  }>;
   recent_invoices: InvoiceRecord[];
 }
 
@@ -93,12 +113,15 @@ export default function DashboardPage() {
   const lockVault = useVaultStore((s) => s.lockVault);
   const [mining, setMining] = useState(false);
   const [hideBalance, setHideBalance] = useState(false);
-  const [activeChain, setActiveChain] = useState<'BTC' | 'SOL'>('BTC');
+  const [activeAsset, setActiveAsset] = useState<'BTC' | 'SOL' | 'USDC' | 'USDT' | 'HYPE'>('BTC');
+  const [solModalAsset, setSolModalAsset] = useState<'SOL' | 'USDC' | 'USDT'>('SOL');
   const { market, streamConnected: ratesStreamConnected } = useLiveMarketRates();
   const [depositOpen, setDepositOpen] = useState(false);
   const [withdrawOpen, setWithdrawOpen] = useState(false);
   const [solDepositOpen, setSolDepositOpen] = useState(false);
   const [solWithdrawOpen, setSolWithdrawOpen] = useState(false);
+  const [hypeDepositOpen, setHypeDepositOpen] = useState(false);
+  const [hypeWithdrawOpen, setHypeWithdrawOpen] = useState(false);
   const [gatewayWalletOpen, setGatewayWalletOpen] = useState(false);
   const [addWalletOpen, setAddWalletOpen] = useState(false);
   const [addWalletMode, setAddWalletMode] = useState<'create' | 'import'>('import');
@@ -145,21 +168,39 @@ export default function DashboardPage() {
     refetchInterval: 10_000,
     refetchIntervalInBackground: false
   });
+  const { data: hypeData } = useQuery({
+    queryKey: ['hyperevm-wallets'],
+    queryFn: () =>
+      apiRequest<{
+        network: string;
+        chain_id: number;
+        wallets: HyperEVMWalletItem[];
+        active_wallet?: HyperEVMWalletItem | null;
+      }>('/api/v1/hyperevm/wallets'),
+    refetchInterval: 10_000,
+    refetchIntervalInBackground: false
+  });
+  const activeHypeWallet =
+    hypeData?.active_wallet !== undefined
+      ? hypeData.active_wallet
+      : (hypeData?.wallets?.[0] ?? null);
+  const hypeNetwork = hypeData?.network ?? (data?.network === 'mainnet' ? 'mainnet' : 'testnet');
+  const hypeChainId = hypeData?.chain_id ?? (hypeNetwork === 'mainnet' ? 999 : 998);
   const { data: solInvoicesData, refetch: refetchSolInvoices } = useQuery({
-    queryKey: ['multichain-invoices', 'solana'],
+    queryKey: ['multichain-invoices'],
     queryFn: () =>
       apiRequest<{
         invoices: Array<{
           id: string;
           id_public: string;
           external_id: string;
-          chain: 'solana';
+          chain: 'solana' | 'hyperevm';
           asset: string;
           expected_amount: string;
           status: string;
           created_at: string;
         }>;
-      }>('/api/v1/multi-chain/invoices?chain=solana'),
+      }>('/api/v1/multi-chain/invoices'),
     refetchInterval: 10_000,
     refetchIntervalInBackground: false
   });
@@ -173,21 +214,50 @@ export default function DashboardPage() {
   const btcTaprootAddress =
     data?.wallet?.accounts?.find((a) => a.purpose === 'bip86')?.primary_address ?? undefined;
 
-  const activeAssetPrice = market?.assets?.[activeChain];
+  const activeAssetPrice =
+    activeAsset === 'USDC' || activeAsset === 'USDT'
+      ? (market?.assets?.[activeAsset] ?? {
+          symbol: activeAsset,
+          usd: 1.0,
+          change_24h_pct: 0,
+          source: 'peg',
+          updated_at: ''
+        })
+      : market?.assets?.[activeAsset];
   const btcAmountNum = Number(data?.balances?.total_sats ?? 0) / 100_000_000;
   const solAmountNum = Number(activeSolWallet?.sol_balance ?? '0');
   const usdcAmountNum = Number(activeSolWallet?.usdc_balance ?? '0');
+  const usdtAmountNum = Number(activeSolWallet?.usdt_balance ?? '0');
+  const solNetCfg = getSolanaNetworkConfig(solNetwork);
+  const usdcMint = activeSolWallet?.usdc_mint || solNetCfg.usdcMint;
+  const usdtMint = activeSolWallet?.usdt_mint || solNetCfg.usdtMint;
+  const usdcAta =
+    activeSolWallet?.usdc_ata ||
+    (activeSolWallet?.public_address
+      ? deriveAssociatedTokenAddress(activeSolWallet.public_address, usdcMint)
+      : '');
+  const usdtAta =
+    activeSolWallet?.usdt_ata ||
+    (activeSolWallet?.public_address
+      ? deriveAssociatedTokenAddress(activeSolWallet.public_address, usdtMint)
+      : '');
+  const hypeAmountNum = Number(activeHypeWallet?.hype_balance ?? '0');
   const activeUsdApprox = (() => {
     if (!activeAssetPrice || activeAssetPrice.usd <= 0) return '';
-    if (activeChain === 'BTC') {
-      return formatUsd(btcAmountNum * activeAssetPrice.usd);
-    }
-    return formatUsd(solAmountNum * activeAssetPrice.usd + usdcAmountNum);
+    if (activeAsset === 'BTC') return formatUsd(btcAmountNum * activeAssetPrice.usd);
+    if (activeAsset === 'SOL') return formatUsd(solAmountNum * activeAssetPrice.usd);
+    if (activeAsset === 'USDC') return formatUsd(usdcAmountNum * activeAssetPrice.usd);
+    if (activeAsset === 'HYPE') return formatUsd(hypeAmountNum * activeAssetPrice.usd);
+    return formatUsd(usdtAmountNum * activeAssetPrice.usd);
   })();
   const spotPriceText =
     activeAssetPrice && activeAssetPrice.usd > 0 ? formatUsd(activeAssetPrice.usd) : '';
   const change24h = activeAssetPrice?.change_24h_pct ?? 0;
-  const isFeedLive = Boolean(market?.connected && ratesStreamConnected);
+  const isFeedLive = Boolean(
+    activeAsset === 'USDC' || activeAsset === 'USDT'
+      ? true
+      : market?.connected && ratesStreamConnected
+  );
 
   const handleMineBlock = async () => {
     setMining(true);
@@ -207,6 +277,7 @@ export default function DashboardPage() {
     await queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
     await queryClient.invalidateQueries({ queryKey: ['wallet-me'] });
     await queryClient.invalidateQueries({ queryKey: ['solana-wallets'] });
+    await queryClient.invalidateQueries({ queryKey: ['hyperevm-wallets'] });
     await queryClient.invalidateQueries({ queryKey: ['multichain-invoices'] });
     await queryClient.invalidateQueries({ queryKey: ['invoices'] });
     await queryClient.invalidateQueries({ queryKey: ['transactions'] });
@@ -293,6 +364,8 @@ export default function DashboardPage() {
                 btcTaprootAddress={btcTaprootAddress}
                 solanaWallet={activeSolWallet}
                 onUnlockSolana={() => setSolDepositOpen(true)}
+                hyperevmWallet={activeHypeWallet}
+                onUnlockHyperEVM={() => setHypeDepositOpen(true)}
               />
             )}
             <Button
@@ -327,31 +400,36 @@ export default function DashboardPage() {
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div>
                   <div className="flex flex-wrap items-center gap-2.5">
-                    <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--bg)] p-0.5">
-                      <button
-                        type="button"
-                        data-testid="switch-chain-btc"
-                        onClick={() => setActiveChain('BTC')}
-                        className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                          activeChain === 'BTC'
-                            ? 'bg-[#F7931A] text-slate-950'
-                            : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'
-                        }`}
-                      >
-                        BTC
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="switch-chain-sol"
-                        onClick={() => setActiveChain('SOL')}
-                        className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                          activeChain === 'SOL'
-                            ? 'bg-violet-500 text-white'
-                            : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'
-                        }`}
-                      >
-                        SOL
-                      </button>
+                    <div className="inline-flex flex-wrap rounded-lg border border-[var(--border)] bg-[var(--bg)] p-0.5 gap-0.5">
+                      {(
+                        [
+                          { id: 'BTC', icon: 'bitcoin', activeClass: 'bg-[#F7931A] text-slate-950' },
+                          { id: 'SOL', icon: 'solana', activeClass: 'bg-violet-500 text-white' },
+                          { id: 'USDC', icon: 'usdc', activeClass: 'bg-[#2775CA] text-white' },
+                          { id: 'USDT', icon: 'usdt', activeClass: 'bg-[#26A17B] text-white' },
+                          { id: 'HYPE', icon: 'hyperevm', activeClass: 'bg-[#0B1F1C] text-[#97FCE4] border border-[#97FCE4]/40' }
+                        ] as const
+                      ).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          data-testid={`switch-chain-${tab.id.toLowerCase()}`}
+                          onClick={() => {
+                            setActiveAsset(tab.id);
+                            if (tab.id === 'SOL' || tab.id === 'USDC' || tab.id === 'USDT') {
+                              setSolModalAsset(tab.id);
+                            }
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                            activeAsset === tab.id
+                              ? tab.activeClass
+                              : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                          }`}
+                        >
+                          <ChainIcon chain={tab.icon} size="sm" />
+                          {tab.id}
+                        </button>
+                      ))}
                     </div>
                     <span className="text-sm font-medium text-[var(--fg-muted)]">Estimated Balance</span>
                     <button
@@ -376,7 +454,7 @@ export default function DashboardPage() {
                             isFeedLive ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
                           }`}
                         />
-                        <span className="text-[var(--fg-muted)]">{activeChain}</span>
+                        <span className="text-[var(--fg-muted)]">{activeAsset}</span>
                         <span>{spotPriceText}</span>
                         {change24h !== 0 && (
                           <span className={change24h >= 0 ? 'text-emerald-400' : 'text-red-400'}>
@@ -388,7 +466,7 @@ export default function DashboardPage() {
                     )}
                   </div>
 
-                  {activeChain === 'BTC' ? (
+                  {activeAsset === 'BTC' && (
                     <>
                       <div
                         className="mt-2 text-3xl sm:text-4xl font-semibold tracking-tight tabular-nums leading-tight"
@@ -402,7 +480,8 @@ export default function DashboardPage() {
                           : `${formatSats(data.balances.total_sats)} sats${activeUsdApprox ? ` · ≈ ${activeUsdApprox}` : ''}`}
                       </div>
                     </>
-                  ) : (
+                  )}
+                  {activeAsset === 'SOL' && (
                     <>
                       <div
                         className="mt-2 text-3xl sm:text-4xl font-semibold tracking-tight tabular-nums leading-tight"
@@ -414,8 +493,59 @@ export default function DashboardPage() {
                       </div>
                       <div className="mt-1 text-sm text-[var(--fg-muted)] tabular-nums">
                         {hideBalance
-                          ? '****** USDC'
-                          : `${activeSolWallet?.usdc_balance ?? '0.000000'} USDC (SPL)${activeUsdApprox ? ` · ≈ ${activeUsdApprox}` : ''} · ${solNetwork.toUpperCase()}`}
+                          ? '****** USD'
+                          : `Solana Native${activeUsdApprox ? ` · ≈ ${activeUsdApprox}` : ''} · ${solNetwork.toUpperCase()}`}
+                      </div>
+                    </>
+                  )}
+                  {activeAsset === 'USDC' && (
+                    <>
+                      <div
+                        className="mt-2 text-3xl sm:text-4xl font-semibold tracking-tight tabular-nums leading-tight"
+                        data-testid="total-usdc-balance"
+                      >
+                        {hideBalance
+                          ? '******** USDC'
+                          : `${activeSolWallet?.usdc_balance ?? '0.000000'} USDC`}
+                      </div>
+                      <div className="mt-1 text-sm text-[var(--fg-muted)] tabular-nums">
+                        {hideBalance
+                          ? '****** USD'
+                          : `USD Coin (Solana SPL)${activeUsdApprox ? ` · ≈ ${activeUsdApprox}` : ''} · ${solNetwork.toUpperCase()}`}
+                      </div>
+                    </>
+                  )}
+                  {activeAsset === 'USDT' && (
+                    <>
+                      <div
+                        className="mt-2 text-3xl sm:text-4xl font-semibold tracking-tight tabular-nums leading-tight"
+                        data-testid="total-usdt-balance"
+                      >
+                        {hideBalance
+                          ? '******** USDT'
+                          : `${activeSolWallet?.usdt_balance ?? '0.000000'} USDT`}
+                      </div>
+                      <div className="mt-1 text-sm text-[var(--fg-muted)] tabular-nums">
+                        {hideBalance
+                          ? '****** USD'
+                          : `Tether USD (Solana SPL)${activeUsdApprox ? ` · ≈ ${activeUsdApprox}` : ''} · ${solNetwork.toUpperCase()}`}
+                      </div>
+                    </>
+                  )}
+                  {activeAsset === 'HYPE' && (
+                    <>
+                      <div
+                        className="mt-2 text-3xl sm:text-4xl font-semibold tracking-tight tabular-nums leading-tight"
+                        data-testid="total-hype-balance"
+                      >
+                        {hideBalance
+                          ? '******** HYPE'
+                          : `${activeHypeWallet?.hype_balance ?? '0.000000000'} HYPE`}
+                      </div>
+                      <div className="mt-1 text-sm text-[var(--fg-muted)] tabular-nums">
+                        {hideBalance
+                          ? '****** USD'
+                          : `HyperEVM Native${activeUsdApprox ? ` · ≈ ${activeUsdApprox}` : ''} · CHAIN ID ${hypeChainId}`}
                       </div>
                     </>
                   )}
@@ -426,22 +556,40 @@ export default function DashboardPage() {
                     type="button"
                     variant="secondary"
                     size="sm"
-                    onClick={() => (activeChain === 'BTC' ? setDepositOpen(true) : setSolDepositOpen(true))}
+                    onClick={() => {
+                      if (activeAsset === 'BTC') {
+                        setDepositOpen(true);
+                      } else if (activeAsset === 'HYPE') {
+                        setHypeDepositOpen(true);
+                      } else {
+                        setSolModalAsset(activeAsset);
+                        setSolDepositOpen(true);
+                      }
+                    }}
                   >
-                    <ArrowDownLeft className="h-3.5 w-3.5" /> Deposit
+                    <ArrowDownLeft className="h-3.5 w-3.5" /> Deposit {activeAsset}
                   </Button>
                   <Button
                     type="button"
                     variant="primary"
                     size="sm"
-                    onClick={() => (activeChain === 'BTC' ? setWithdrawOpen(true) : setSolWithdrawOpen(true))}
+                    onClick={() => {
+                      if (activeAsset === 'BTC') {
+                        setWithdrawOpen(true);
+                      } else if (activeAsset === 'HYPE') {
+                        setHypeWithdrawOpen(true);
+                      } else {
+                        setSolModalAsset(activeAsset);
+                        setSolWithdrawOpen(true);
+                      }
+                    }}
                   >
-                    <ArrowUpRight className="h-3.5 w-3.5" /> Withdraw
+                    <ArrowUpRight className="h-3.5 w-3.5" /> Withdraw {activeAsset}
                   </Button>
                 </div>
               </div>
 
-              {activeChain === 'BTC' ? (
+              {activeAsset === 'BTC' && (
                 <div className="mt-6 pt-4 border-t border-[var(--border)] grid grid-cols-2 sm:grid-cols-4 gap-4">
                   <div>
                     <div className="text-xs text-[var(--fg-muted)]">Available (Confirmed)</div>
@@ -468,10 +616,11 @@ export default function DashboardPage() {
                     </div>
                   </div>
                 </div>
-              ) : (
+              )}
+              {activeAsset === 'SOL' && (
                 <div className="mt-6 pt-4 border-t border-[var(--border)] grid grid-cols-2 sm:grid-cols-4 gap-4">
                   <div>
-                    <div className="text-xs text-[var(--fg-muted)]">SOL Balance</div>
+                    <div className="text-xs text-[var(--fg-muted)]">SOL Balance (Gas)</div>
                     <div className="mt-1 text-sm font-semibold tracking-tight tabular-nums text-emerald-400">
                       {hideBalance ? '****** SOL' : `${activeSolWallet?.sol_balance ?? '0.000000000'} SOL`}
                     </div>
@@ -483,13 +632,81 @@ export default function DashboardPage() {
                     </div>
                   </div>
                   <div>
-                    <div className="text-xs text-[var(--fg-muted)]">Cluster</div>
-                    <div className="mt-1 text-sm font-semibold tracking-tight uppercase">{solNetwork}</div>
+                    <div className="text-xs text-[var(--fg-muted)]">USDT (SPL)</div>
+                    <div className="mt-1 text-sm font-semibold tracking-tight tabular-nums text-teal-400">
+                      {hideBalance ? '****** USDT' : `${activeSolWallet?.usdt_balance ?? '0.000000'} USDT`}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs text-[var(--fg-muted)]">Cluster / Status</div>
+                    <div className="mt-1 text-sm font-semibold tracking-tight">
+                      {activeSolWallet ? `${solNetwork.toUpperCase()} · Ready` : 'Click Deposit to Activate'}
+                    </div>
+                  </div>
+                </div>
+              )}
+              {(activeAsset === 'USDC' || activeAsset === 'USDT') && (
+                <div className="mt-6 pt-4 border-t border-[var(--border)] grid grid-cols-2 sm:grid-cols-4 gap-4">
+                  <div>
+                    <div className="text-xs text-[var(--fg-muted)]">{activeAsset} Balance (SPL)</div>
+                    <div className={`mt-1 text-sm font-semibold tracking-tight tabular-nums ${activeAsset === 'USDC' ? 'text-sky-400' : 'text-teal-400'}`}>
+                      {hideBalance
+                        ? `****** ${activeAsset}`
+                        : `${activeAsset === 'USDC' ? (activeSolWallet?.usdc_balance ?? '0.000000') : (activeSolWallet?.usdt_balance ?? '0.000000')} ${activeAsset}`}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs text-[var(--fg-muted)]">SOL Gas Available</div>
+                    <div className="mt-1 text-sm font-semibold tracking-tight tabular-nums text-emerald-400">
+                      {hideBalance ? '****** SOL' : `${activeSolWallet?.sol_balance ?? '0.000000000'} SOL`}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs text-[var(--fg-muted)]">Token Contract (CA)</div>
+                    <div
+                      className="mt-1 text-xs font-mono font-medium tracking-tight truncate"
+                      title={activeAsset === 'USDC' ? usdcMint : usdtMint}
+                    >
+                      {shortHash(activeAsset === 'USDC' ? usdcMint : usdtMint, 6, 5)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs text-[var(--fg-muted)]">{activeAsset} Account (ATA)</div>
+                    <div
+                      className="mt-1 text-xs font-mono font-medium tracking-tight truncate"
+                      title={(activeAsset === 'USDC' ? usdcAta : usdtAta) || 'Activate Solana wallet first'}
+                    >
+                      {(activeAsset === 'USDC' ? usdcAta : usdtAta)
+                        ? shortHash(activeAsset === 'USDC' ? usdcAta : usdtAta, 6, 5)
+                        : 'Activate First'}
+                    </div>
+                  </div>
+                </div>
+              )}
+              {activeAsset === 'HYPE' && (
+                <div className="mt-6 pt-4 border-t border-[var(--border)] grid grid-cols-2 sm:grid-cols-4 gap-4">
+                  <div>
+                    <div className="text-xs text-[var(--fg-muted)]">HYPE Balance</div>
+                    <div className="mt-1 text-sm font-semibold tracking-tight tabular-nums text-[#97FCE4]">
+                      {hideBalance ? '****** HYPE' : `${activeHypeWallet?.hype_balance ?? '0.000000000'} HYPE`}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs text-[var(--fg-muted)]">Network / Chain ID</div>
+                    <div className="mt-1 text-sm font-semibold tracking-tight uppercase">
+                      {hypeNetwork} · {hypeChainId}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs text-[var(--fg-muted)]">Address (0x)</div>
+                    <div className="mt-1 text-xs font-mono font-medium tracking-tight truncate">
+                      {activeHypeWallet ? shortHash(activeHypeWallet.public_address, 6, 5) : 'Activate First'}
+                    </div>
                   </div>
                   <div>
                     <div className="text-xs text-[var(--fg-muted)]">Wallet Status</div>
                     <div className="mt-1 text-sm font-semibold tracking-tight">
-                      {activeSolWallet ? 'Watch-Only Ready' : 'Click Deposit to Activate'}
+                      {activeHypeWallet ? 'Watch-Only Ready' : 'Click Deposit HYPE'}
                     </div>
                   </div>
                 </div>
@@ -550,10 +767,10 @@ export default function DashboardPage() {
                         created_at: inv.created_at
                       })),
                       ...(solInvoicesData?.invoices ?? []).map((inv) => ({
-                        key: `sol-${inv.id}`,
+                        key: `${inv.chain}-${inv.id}`,
                         public_id: inv.id_public,
                         external_id: inv.external_id,
-                        chain: 'solana' as const,
+                        chain: inv.chain,
                         asset: inv.asset,
                         amountNum: Number(inv.expected_amount),
                         amountLine: `${inv.expected_amount} ${inv.asset}`,
@@ -619,17 +836,28 @@ export default function DashboardPage() {
                   <div>
                     <CardTitle>Realtime Transaction Activity</CardTitle>
                     <CardDescription>
-                      {activeChain === 'BTC'
+                      {activeAsset === 'BTC'
                         ? 'Bitcoin confirmed & mempool events'
-                        : 'Solana confirmed & finalized events'}
+                        : activeAsset === 'HYPE'
+                          ? 'HyperEVM confirmed events'
+                          : 'Solana confirmed & finalized events'}
                     </CardDescription>
                   </div>
-                  <Link href="/transactions" className={activeChain === 'BTC' ? 'text-xs text-[#F7931A] hover:underline' : 'text-xs text-violet-400 hover:underline'}>
+                  <Link
+                    href="/transactions"
+                    className={
+                      activeAsset === 'BTC'
+                        ? 'text-xs text-[#F7931A] hover:underline'
+                        : activeAsset === 'HYPE'
+                          ? 'text-xs text-[#50E3C2] hover:underline'
+                          : 'text-xs text-violet-400 hover:underline'
+                    }
+                  >
                     View all
                   </Link>
                 </CardHeader>
                 <CardContent>
-                  {activeChain === 'BTC' ? (
+                  {activeAsset === 'BTC' ? (
                     data.recent_txs.length === 0 ? (
                       <div className="text-xs text-[var(--fg-muted)] py-6 text-center">
                         No Bitcoin transactions observed yet.
@@ -673,6 +901,49 @@ export default function DashboardPage() {
                                     : undefined
                                 }
                               />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )
+                  ) : activeAsset === 'HYPE' ? (
+                    (data.recent_evm_txs ?? []).length === 0 ? (
+                      <div className="text-xs text-[var(--fg-muted)] py-6 text-center">
+                        No HyperEVM transactions observed yet.
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {(data.recent_evm_txs ?? []).map((tx) => (
+                          <div
+                            key={`evm-${tx.id}-${tx.txid}`}
+                            className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2.5 text-xs"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <ChainIcon chain="hyperevm" size="sm" />
+                              {tx.direction === 'incoming' ? (
+                                <ArrowDownLeft className="h-4 w-4 text-emerald-400 shrink-0" />
+                              ) : (
+                                <ArrowUpRight className="h-4 w-4 text-amber-400 shrink-0" />
+                              )}
+                              <div className="min-w-0">
+                                <div className="font-mono">{shortHash(tx.txid)}</div>
+                                <div className="text-[var(--fg-muted)]">
+                                  {formatDateTime(tx.timestamp)}
+                                  {tx.slot_or_height > 0 ? ` • block #${tx.slot_or_height}` : ''}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="text-right">
+                              <div className="font-semibold tracking-tight tabular-nums">
+                                {tx.direction === 'incoming' ? '+' : '-'}
+                                {tx.amount_display} HYPE
+                              </div>
+                              {!hideBalance && formatAssetUsd('HYPE', Number(tx.amount_display), market) && (
+                                <div className="text-[10px] text-[var(--fg-muted)] tabular-nums mb-0.5">
+                                  ≈ {formatAssetUsd('HYPE', Number(tx.amount_display), market)}
+                                </div>
+                              )}
+                              <StatusBadge status={tx.status} />
                             </div>
                           </div>
                         ))}
@@ -736,12 +1007,30 @@ export default function DashboardPage() {
         wallet={activeSolWallet}
         walletId={data?.wallet?.id}
         masterFingerprint={data?.wallet?.master_fingerprint}
+        initialAsset={solModalAsset}
       />
       <SolanaWithdrawModal
         open={solWithdrawOpen}
         onClose={() => setSolWithdrawOpen(false)}
         network={solNetwork}
         wallet={activeSolWallet}
+        masterFingerprint={data?.wallet?.master_fingerprint}
+        initialAsset={solModalAsset}
+      />
+      <HyperEVMDepositModal
+        open={hypeDepositOpen}
+        onClose={() => setHypeDepositOpen(false)}
+        network={hypeNetwork}
+        chainId={hypeChainId}
+        wallet={activeHypeWallet}
+        walletId={data?.wallet?.id}
+        masterFingerprint={data?.wallet?.master_fingerprint}
+      />
+      <HyperEVMWithdrawModal
+        open={hypeWithdrawOpen}
+        onClose={() => setHypeWithdrawOpen(false)}
+        network={hypeNetwork}
+        wallet={activeHypeWallet}
         masterFingerprint={data?.wallet?.master_fingerprint}
       />
       {data?.wallet && (

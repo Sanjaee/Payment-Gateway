@@ -24,6 +24,7 @@ import (
 const (
 	LamportsPerSOL int64 = 1_000_000_000
 	USDCDecimals   int   = 6
+	USDTDecimals   int   = 6
 
 	SystemProgramID  = "11111111111111111111111111111111"
 	TokenProgramID   = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
@@ -33,6 +34,10 @@ const (
 	// Official Circle USDC SPL token mints per Solana cluster.
 	USDCMainnetMint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 	USDCDevnetMint  = "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU"
+
+	// Official Tether USDT SPL token mint on Solana Mainnet and on-chain verified Devnet USDT mint.
+	USDTMainnetMint = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
+	USDTDevnetMint  = "EJwZgeZrdC8TXTQbQBoL6bfuAnFUUy1PVCMB4DYPzVaS"
 
 	CommitmentProcessed Commitment = "processed"
 	CommitmentConfirmed Commitment = "confirmed"
@@ -61,6 +66,13 @@ func NormalizeNetwork(raw string) string {
 	}
 }
 
+// TrustedTokenSpec describes a trusted SPL token for a specific Solana cluster.
+type TrustedTokenSpec struct {
+	Asset    string
+	Mint     string
+	Decimals int
+}
+
 // TrustedUSDCMint returns the authoritative USDC SPL mint address for a Solana network.
 // Never accept user-supplied mint addresses or symbols for payment verification.
 func TrustedUSDCMint(network string) (string, int, bool) {
@@ -72,6 +84,42 @@ func TrustedUSDCMint(network string) (string, int, bool) {
 	default:
 		return "", 0, false
 	}
+}
+
+// TrustedUSDTMint returns the authoritative USDT SPL mint address for a Solana network.
+func TrustedUSDTMint(network string) (string, int, bool) {
+	switch NormalizeNetwork(network) {
+	case "mainnet-beta":
+		return USDTMainnetMint, USDTDecimals, true
+	case "devnet":
+		return USDTDevnetMint, USDTDecimals, true
+	default:
+		return "", 0, false
+	}
+}
+
+// TrustedSPLMint returns the authoritative SPL mint address and decimals for a supported asset.
+func TrustedSPLMint(network, asset string) (string, int, bool) {
+	switch strings.ToUpper(strings.TrimSpace(asset)) {
+	case "USDC":
+		return TrustedUSDCMint(network)
+	case "USDT":
+		return TrustedUSDTMint(network)
+	default:
+		return "", 0, false
+	}
+}
+
+// TrustedSPLTokens returns all authoritative SPL tokens configured for a Solana network.
+func TrustedSPLTokens(network string) []TrustedTokenSpec {
+	var out []TrustedTokenSpec
+	if mint, dec, ok := TrustedUSDCMint(network); ok {
+		out = append(out, TrustedTokenSpec{Asset: "USDC", Mint: mint, Decimals: dec})
+	}
+	if mint, dec, ok := TrustedUSDTMint(network); ok {
+		out = append(out, TrustedTokenSpec{Asset: "USDT", Mint: mint, Decimals: dec})
+	}
+	return out
 }
 
 const base58Alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"

@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
 import { apiRequest } from '@/lib/api/client';
-import { autoRegisterSolanaFromSeed } from '@/lib/wallet/wallet-manager';
+import { autoRegisterHyperEVMFromSeed, autoRegisterSolanaFromSeed } from '@/lib/wallet/wallet-manager';
 import type { WalletSummary } from '@/lib/api/schemas';
 import { deriveAllPhantomAccountsFromSeed, zeroBytes } from '@/lib/bitcoin/derivation';
 import {
@@ -270,6 +270,10 @@ export function AddWalletModal({
           walletId: res.wallet.id,
           masterFingerprint: fingerprint
         });
+        await autoRegisterHyperEVMFromSeed(solSeedForAuto, walletLabel, network, {
+          walletId: res.wallet.id,
+          masterFingerprint: fingerprint
+        });
       } finally {
         zeroBytes(solSeedForAuto);
       }
@@ -284,6 +288,7 @@ export function AddWalletModal({
       await queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
       await queryClient.invalidateQueries({ queryKey: ['wallet-me'] });
       await queryClient.invalidateQueries({ queryKey: ['solana-wallets'] });
+      await queryClient.invalidateQueries({ queryKey: ['hyperevm-wallets'] });
 
       onClose();
       onWalletCreated?.(res.wallet);

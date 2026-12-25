@@ -123,3 +123,137 @@ func TestVerifySignedSOLWithdrawalTx(t *testing.T) {
 		t.Fatalf("expected ErrPlatformFeeMismatch on wrong recipient, got %v", err)
 	}
 }
+
+func buildTestSignedSPLTx(t *testing.T, from, to, mint string, decimals uint8, amount int64, includeCreate bool, extraProgram string) []byte {
+	t.Helper()
+	srcATA, err := DeriveAssociatedTokenAddress(from, mint)
+	if err != nil {
+		t.Fatalf("srcATA: %v", err)
+	}
+	dstATA, err := DeriveAssociatedTokenAddress(to, mint)
+	if err != nil {
+		t.Fatalf("dstATA: %v", err)
+	}
+
+	keys := make([]string, 0, 8)
+	keyIdx := make(map[string]byte)
+	add := func(k string) byte {
+		if idx, ok := keyIdx[k]; ok {
+			return idx
+		}
+		idx := byte(len(keys))
+		keyIdx[k] = idx
+		keys = append(keys, k)
+		return idx
+	}
+
+	// Writable signer
+	add(from)
+	// Writable unsigned
+	add(srcATA)
+	add(dstATA)
+	// Readonly unsigned
+	add(to)
+	add(mint)
+	add(SystemProgramID)
+	add(TokenProgramID)
+	add(AssocTokenProgID)
+	if extraProgram != "" {
+		add(extraProgram)
+	}
+
+	var msg []byte
+	msg = append(msg, 1, 0, 5) // header (simplified for test parser)
+	msg = append(msg, buildTestCompactU16(len(keys))...)
+	for _, k := range keys {
+		b, dErr := DecodeBase58(k)
+		if dErr != nil || len(b) != 32 {
+			t.Fatalf("bad key %q: %v", k, dErr)
+		}
+		msg = append(msg, b...)
+	}
+	msg = append(msg, make([]byte, 32)...) // recentBlockhash
+
+	ixCount := 1
+	if includeCreate {
+		ixCount++
+	}
+	if extraProgram != "" {
+		ixCount++
+	}
+	msg = append(msg, buildTestCompactU16(ixCount)...)
+
+	if includeCreate {
+		msg = append(msg, keyIdx[AssocTokenProgID])
+		msg = append(msg, buildTestCompactU16(6)...)
+		msg = append(msg, keyIdx[from], keyIdx[dstATA], keyIdx[to], keyIdx[mint], keyIdx[SystemProgramID], keyIdx[TokenProgramID])
+		msg = append(msg, buildTestCompactU16(1)...)
+		msg = append(msg, 1) // CreateIdempotent
+	}
+
+	data := make([]byte, 10)
+	data[0] = 12 // TransferChecked
+	binary.LittleEndian.PutUint64(data[1:9], uint64(amount))
+	data[9] = decimals
+	msg = append(msg, keyIdx[TokenProgramID])
+	msg = append(msg, buildTestCompactU16(4)...)
+	msg = append(msg, keyIdx[srcATA], keyIdx[mint], keyIdx[dstATA], keyIdx[from])
+	msg = append(msg, buildTestCompactU16(10)...)
+	msg = append(msg, data...)
+
+	if extraProgram != "" {
+		msg = append(msg, keyIdx[extraProgram])
+		msg = append(msg, buildTestCompactU16(0)...)
+		msg = append(msg, buildTestCompactU16(0)...)
+	}
+
+	var tx []byte
+	tx = append(tx, buildTestCompactU16(1)...)
+	tx = append(tx, make([]byte, ed25519.SignatureSize)...)
+	tx = append(tx, msg...)
+	return tx
+}
+
+func TestVerifySignedSPLWithdrawalTx(t *testing.T) {
+	from := "9Cr8imaw1Nb8s9KEzNTbhonPwhAVjdcVEJtaCTWqeSeV"
+	to := USDCDevnetMint
+	mint := USDTMainnetMint
+
+	// Valid CreateIdempotent + TransferChecked
+	raw := buildTestSignedSPLTx(t, from, to, mint, 6, 25_000_000, true, "")
+	auth, err := VerifySignedSPLWithdrawalTx(raw, to, mint, 6, 25_000_000)
+	if err != nil {
+		t.Fatalf("expected valid SPL withdrawal tx, got %v", err)
+	}
+	if auth != from {
+		t.Fatalf("authority mismatch: got %s want %s", auth, from)
+	}
+
+	// Valid TransferChecked only (without CreateIdempotent)
+	rawNoCreate := buildTestSignedSPLTx(t, from, to, mint, 6, 10_000, false, "")
+	if _, err := VerifySignedSPLWithdrawalTx(rawNoCreate, to, mint, 6, 10_000); err != nil {
+		t.Fatalf("expected valid TransferChecked-only tx, got %v", err)
+	}
+
+	// Reject wrong amount
+	if _, err := VerifySignedSPLWithdrawalTx(raw, to, mint, 6, 26_000_000); err == nil {
+		t.Fatal("expected error for wrong SPL amount")
+	}
+	// Reject wrong mint
+	if _, err := VerifySignedSPLWithdrawalTx(raw, to, USDCMainnetMint, 6, 25_000_000); err == nil {
+		t.Fatal("expected error for wrong SPL mint")
+	}
+	// Reject wrong decimals
+	if _, err := VerifySignedSPLWithdrawalTx(raw, to, mint, 9, 25_000_000); err == nil {
+		t.Fatal("expected error for wrong SPL decimals")
+	}
+	// Reject wrong destination owner/ATA
+	if _, err := VerifySignedSPLWithdrawalTx(raw, TokenProgramID, mint, 6, 25_000_000); err == nil {
+		t.Fatal("expected error for wrong SPL destination")
+	}
+	// Reject extra unexpected program instruction
+	rawExtra := buildTestSignedSPLTx(t, from, to, mint, 6, 25_000_000, true, SystemProgramID)
+	if _, err := VerifySignedSPLWithdrawalTx(rawExtra, to, mint, 6, 25_000_000); err == nil {
+		t.Fatal("expected error for extra unexpected instruction")
+	}
+}

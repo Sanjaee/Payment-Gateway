@@ -802,7 +802,8 @@ Authorization: Bearer pk_live_...:sk_live_...`
                     <CardDescription>
                       Fetch enabled coins (<code className="font-mono">BTC</code>,{' '}
                       <code className="font-mono">SOL</code>,{' '}
-                      <code className="font-mono">USDC_SOL</code>) and live USD prices using your API key.
+                      <code className="font-mono">USDC_SOL</code>,{' '}
+                      <code className="font-mono">USDT_SOL</code>) and live USD prices using your API key.
                     </CardDescription>
                   </CardHeader>
                   <CardContent className="space-y-4 text-xs">
@@ -829,7 +830,7 @@ Authorization: Bearer pk_live_...:sk_live_...`
                   <CardHeader>
                     <CardTitle className="text-xl">5. Create Invoice &amp; White-Label Modes</CardTitle>
                     <CardDescription>
-                      Create BTC, SOL, or USDC (SPL) invoices with exact integer accounting in Hosted Invoice
+                      Create BTC, SOL, USDC (SPL), or USDT (SPL) invoices with exact integer accounting in Hosted Invoice
                       or Pure JSON White-Label mode.
                     </CardDescription>
                   </CardHeader>
@@ -868,8 +869,8 @@ Authorization: Bearer pk_live_...:sk_live_...`
                         <tbody className="divide-y divide-[var(--border)]">
                           {[
                             ['chain', '"bitcoin" | "solana"', 'Target blockchain (defaults to "bitcoin" for backward compatibility).'],
-                            ['asset', '"BTC" | "SOL" | "USDC"', 'Asset code to invoice (USDC uses the trusted SPL mint for Solana).'],
-                            ['amount', 'string | number (required)', 'Exact decimal amount (e.g. "0.0025" BTC, "0.5" SOL, "25.00" USDC), converted to integer base units server-side.'],
+                            ['asset', '"BTC" | "SOL" | "USDC" | "USDT"', 'Asset code to invoice (USDC/USDT use the trusted SPL mints for Solana).'],
+                            ['amount', 'string | number (required)', 'Exact decimal amount (e.g. "0.0025" BTC, "0.5" SOL, "25.00" USDC/USDT), converted to integer base units server-side.'],
                             ['external_id', 'string', 'Merchant order ID stored for reconciliation and webhook correlation.'],
                             ['mode', '"invoice" | "whitelabel"', 'Controls whether invoice_url or payment qr URI is returned (default "invoice").'],
                             ['white_label', 'boolean', 'Shorthand flag to enable pure JSON white-label mode (returns qr).'],

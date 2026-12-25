@@ -44,8 +44,29 @@ function solscanTxUrl(network: string, sig: string): string {
   return `https://solscan.io/tx/${encodeURIComponent(sig)}${network === 'devnet' ? '?cluster=devnet' : ''}`;
 }
 
+function purrsecTxUrl(network: string, hash: string): string {
+  return `https://${network === 'mainnet' ? '' : 'testnet.'}purrsec.com/tx/${encodeURIComponent(hash)}`;
+}
+
+interface EVMTransactionItem {
+  id: string;
+  chain: string;
+  network: string;
+  asset: string;
+  direction?: 'incoming' | 'outgoing';
+  txid: string;
+  amount_wei: string;
+  amount_display: string;
+  address: string;
+  sender_address?: string;
+  invoice_id?: string;
+  status: string;
+  slot_or_height: number;
+  timestamp: string;
+}
+
 export default function TransactionsPage() {
-  const [chainFilter, setChainFilter] = useState<'all' | 'bitcoin' | 'solana'>('all');
+  const [chainFilter, setChainFilter] = useState<'all' | 'bitcoin' | 'solana' | 'hyperevm'>('all');
   const { market } = useLiveMarketRates();
   const { data: me } = useQuery({ queryKey: ['auth-me'], queryFn: fetchAuthMe });
   const { data, isLoading } = useQuery({
@@ -54,6 +75,7 @@ export default function TransactionsPage() {
       apiRequest<{
         transactions: TransactionListItem[];
         solana_transactions?: SolanaTransactionItem[];
+        evm_transactions?: EVMTransactionItem[];
       }>('/api/v1/transactions'),
     refetchInterval: 10_000,
     refetchIntervalInBackground: false
@@ -101,10 +123,29 @@ export default function TransactionsPage() {
       timestamp: tx.timestamp
     }));
 
-    return [...btcRows, ...solRows]
+    const evmRows = (data?.evm_transactions ?? []).map((tx) => ({
+      key: `hype-${tx.id}-${tx.txid}`,
+      chain: 'hyperevm' as const,
+      asset: tx.asset || 'HYPE',
+      direction: tx.direction === 'outgoing' ? ('outgoing' as const) : ('incoming' as const),
+      txid: tx.txid,
+      explorerUrl: purrsecTxUrl(tx.network, tx.txid),
+      invoice_id: tx.invoice_id ?? '',
+      amount: `${tx.amount_display} ${tx.asset || 'HYPE'}`,
+      amountSub: `HyperEVM ${tx.network}`,
+      fiatAmount: formatAssetUsd(tx.asset || 'HYPE', Number(tx.amount_display), market),
+      address: tx.address,
+      sender_address: tx.sender_address ?? '',
+      progress: tx.slot_or_height > 0 ? `block #${tx.slot_or_height}` : tx.status,
+      status: tx.status,
+      statusLabel: undefined,
+      timestamp: tx.timestamp
+    }));
+
+    return [...btcRows, ...solRows, ...evmRows]
       .filter((r) => chainFilter === 'all' || r.chain === chainFilter)
       .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-  }, [data?.transactions, data?.solana_transactions, chainFilter, me, market]);
+  }, [data?.transactions, data?.solana_transactions, data?.evm_transactions, chainFilter, me, market]);
 
   return (
     <DashboardShell>
@@ -113,14 +154,15 @@ export default function TransactionsPage() {
           <div>
             <h1 className="text-2xl font-bold tracking-tight">Transactions</h1>
             <p className="text-xs text-[var(--fg-muted)]">
-              Real-time Bitcoin (BTC) and Solana (SOL / USDC) transactions reconciled across external providers.
+              Real-time Bitcoin (BTC) and Solana (SOL / USDC / USDT) transactions reconciled across external providers.
             </p>
           </div>
           <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5 text-xs">
               {([
                 { id: 'all', label: 'All' },
                 { id: 'bitcoin', label: 'BTC' },
-                { id: 'solana', label: 'SOL / USDC' }
+                { id: 'solana', label: 'SOL / USDC / USDT' },
+                { id: 'hyperevm', label: 'HYPE' }
               ] as const).map((f) => (
                 <button
                   key={f.id}

@@ -53,14 +53,14 @@ import type { InvoiceRecord } from '@/lib/api/schemas';
 import { toast } from '@/lib/stores/toastStore';
 import { cn, formatBtcFromSats, formatDateTime, formatSats, sanitizeDecimalInput, shortHash } from '@/lib/utils';
 
-type CreateAssetOption = 'BTC' | 'SOL' | 'USDC';
+type CreateAssetOption = 'BTC' | 'SOL' | 'USDC' | 'USDT' | 'HYPE';
 
 export interface MultiChainInvoiceItem {
   id: string;
   id_public: string;
   merchant_id: string;
   external_id: string;
-  chain: 'bitcoin' | 'solana';
+  chain: 'bitcoin' | 'solana' | 'hyperevm';
   network: string;
   asset: string;
   token_mint?: string;
@@ -101,7 +101,7 @@ interface UnifiedInvoiceRow {
   key: string;
   public_id: string;
   external_id: string;
-  chain: 'bitcoin' | 'solana';
+  chain: 'bitcoin' | 'solana' | 'hyperevm';
   asset: string;
   network: string;
   amount_label: string;
@@ -173,10 +173,10 @@ export default function InvoicesPage() {
   });
 
   const { data: solInvData } = useQuery({
-    queryKey: ['multichain-invoices', 'solana'],
+    queryKey: ['multichain-invoices', 'all'],
     queryFn: () =>
       apiRequest<{ invoices: MultiChainInvoiceItem[] }>(
-        '/api/v1/multi-chain/invoices?chain=solana'
+        '/api/v1/multi-chain/invoices'
       )
   });
 
@@ -259,6 +259,7 @@ export default function InvoicesPage() {
     setCreateErr('');
     if (asset === 'BTC') setValue('amount', '0.001');
     else if (asset === 'SOL') setValue('amount', '0.1');
+    else if (asset === 'HYPE') setValue('amount', '0.1');
     else setValue('amount', '10.00');
   };
 
@@ -320,10 +321,11 @@ export default function InvoicesPage() {
           btc: inv
         });
       } else {
+        const targetChain = selectedAsset === 'HYPE' ? 'hyperevm' : 'solana';
         const res = await apiRequest<{ invoice: MultiChainInvoiceItem }>('/api/v1/invoices', {
           method: 'POST',
           body: JSON.stringify({
-            chain: 'solana',
+            chain: targetChain,
             asset: selectedAsset,
             amount: values.amount,
             external_id: values.external_id,
@@ -347,14 +349,14 @@ export default function InvoicesPage() {
           description: `${inv.expected_amount} ${inv.asset}${fiatHint ? ` (≈ ${fiatHint})` : ''} • ${inv.id_public}`
         });
         setSelectedRow({
-          key: `sol-${inv.id}`,
+          key: `${targetChain}-${inv.id}`,
           public_id: inv.id_public,
           external_id: inv.external_id,
-          chain: 'solana',
+          chain: targetChain,
           asset: inv.asset,
           network: inv.network,
           amount_label: `${inv.expected_amount} ${inv.asset}`,
-          sub_label: `Solana ${inv.network.toUpperCase()}`,
+          sub_label: targetChain === 'hyperevm' ? `HyperEVM ${inv.network.toUpperCase()}` : `Solana ${inv.network.toUpperCase()}`,
           address: inv.receiving_address,
           status: inv.status,
           expires_at: inv.expires_at,
@@ -410,14 +412,19 @@ export default function InvoicesPage() {
     const solRows: UnifiedInvoiceRow[] = (solInvData?.invoices ?? [])
       .filter((inv) => !statusFilter || inv.status.toLowerCase() === statusFilter.toLowerCase())
       .map((inv) => ({
-        key: `sol-${inv.id}`,
+        key: `${inv.chain}-${inv.id}`,
         public_id: inv.id_public,
         external_id: inv.external_id,
-        chain: 'solana',
+        chain: inv.chain,
         asset: inv.asset,
         network: inv.network,
         amount_label: `${inv.expected_amount} ${inv.asset}`,
-        sub_label: inv.asset === 'USDC' ? 'SPL Token' : 'Native SOL',
+        sub_label:
+          inv.chain === 'hyperevm'
+            ? 'HyperEVM Native'
+            : inv.asset === 'USDC' || inv.asset === 'USDT'
+              ? 'SPL Token'
+              : 'Native SOL',
         address: inv.receiving_address,
         status: inv.status,
         expires_at: inv.expires_at,
@@ -439,7 +446,7 @@ export default function InvoicesPage() {
           <div>
             <h1 className="text-2xl font-bold tracking-tight">Invoices</h1>
             <p className="text-xs text-[var(--fg-muted)]">
-              Create Bitcoin (BTC), Solana (SOL), and USDC (SPL) invoices with hosted <span className="font-mono">/checkout/{'{id}'}</span> pages and customize invoice branding settings.
+              Create Bitcoin (BTC), Solana (SOL / USDC / USDT), and HyperEVM (HYPE) invoices with hosted <span className="font-mono">/checkout/{'{id}'}</span> pages and customize invoice branding settings.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
@@ -525,11 +532,11 @@ export default function InvoicesPage() {
                       )}
                     </div>
                     <CardDescription>
-                      Generates a hosted invoice link (<span className="font-mono">/checkout/{'{id}'}</span>) for BTC, SOL, or USDC (SPL).
+                      Generates a hosted invoice link (<span className="font-mono">/checkout/{'{id}'}</span>) for BTC, SOL, USDC (SPL), or USDT (SPL).
                     </CardDescription>
                   </div>
-                  <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--bg)] p-0.5">
-                    {(['BTC', 'SOL', 'USDC'] as CreateAssetOption[]).map((asset) => {
+                  <div className="inline-flex flex-wrap rounded-lg border border-[var(--border)] bg-[var(--bg)] p-0.5">
+                    {(['BTC', 'SOL', 'USDC', 'USDT', 'HYPE'] as CreateAssetOption[]).map((asset) => {
                       const active = selectedAsset === asset;
                       return (
                         <button
@@ -542,12 +549,24 @@ export default function InvoicesPage() {
                             active
                               ? asset === 'BTC'
                                 ? 'bg-[#F7931A] text-slate-950'
-                                : 'bg-violet-500 text-white'
+                                : asset === 'USDT'
+                                  ? 'bg-emerald-500 text-slate-950'
+                                  : asset === 'HYPE'
+                                    ? 'bg-[#0B1F1C] text-[#97FCE4] border border-[#97FCE4]/40'
+                                    : 'bg-violet-500 text-white'
                               : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'
                           )}
                         >
-                          <ChainIcon chain={asset === 'BTC' ? 'bitcoin' : 'solana'} size="sm" />
-                          {asset === 'BTC' ? 'Bitcoin (BTC)' : asset === 'SOL' ? 'Solana (SOL)' : 'USDC (SPL)'}
+                          <ChainIcon chain={asset === 'BTC' ? 'bitcoin' : asset === 'HYPE' ? 'hyperevm' : asset === 'USDC' ? 'usdc' : asset === 'USDT' ? 'usdt' : 'solana'} size="sm" />
+                          {asset === 'BTC'
+                            ? 'Bitcoin (BTC)'
+                            : asset === 'SOL'
+                              ? 'Solana (SOL)'
+                              : asset === 'USDC'
+                                ? 'USDC (SPL)'
+                                : asset === 'USDT'
+                                  ? 'USDT (SPL)'
+                                  : 'HyperEVM (HYPE)'}
                         </button>
                       );
                     })}
@@ -655,7 +674,7 @@ export default function InvoicesPage() {
                   {([
                     { id: 'all', label: 'All' },
                     { id: 'bitcoin', label: 'BTC' },
-                    { id: 'solana', label: 'SOL / USDC' }
+                    { id: 'solana', label: 'SOL / USDC / USDT' }
                   ] as const).map((f) => (
                     <button
                       key={f.id}
@@ -810,7 +829,7 @@ export default function InvoicesPage() {
                   <div className="grid sm:grid-cols-3 gap-3">
                     <div>
                       <Label>Supported Assets</Label>
-                      <Input value="BTC · SOL · USDC" disabled />
+                      <Input value="BTC · SOL · USDC · USDT · HYPE" disabled />
                     </div>
                     <div>
                       <Label>BTC Confs (1-12)</Label>
@@ -1009,12 +1028,16 @@ export default function InvoicesPage() {
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[var(--fg-muted)]">Asset &amp; Chain</span>
                   <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--fg)]">
-                    <ChainIcon chain={selectedAsset === 'BTC' ? 'bitcoin' : 'solana'} size="sm" />
+                    <ChainIcon chain={selectedAsset === 'BTC' ? 'bitcoin' : selectedAsset === 'HYPE' ? 'hyperevm' : selectedAsset === 'USDC' ? 'usdc' : selectedAsset === 'USDT' ? 'usdt' : 'solana'} size="sm" />
                     {selectedAsset === 'BTC'
                       ? 'Bitcoin (BTC)'
                       : selectedAsset === 'SOL'
                         ? 'Solana (SOL)'
-                        : 'USDC (SPL)'}
+                        : selectedAsset === 'USDC'
+                          ? 'USDC (SPL)'
+                          : selectedAsset === 'USDT'
+                            ? 'USDT (SPL)'
+                            : 'HyperEVM (HYPE)'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">

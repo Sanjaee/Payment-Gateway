@@ -212,6 +212,28 @@ func main() {
 		logger.Info("solana_listener_started", slog.String("sol_network", cfg.SolNetwork), slog.Int("providers", len(solMgr.Providers())))
 	}
 
+	// Independent HyperEVM (HYPE) provider health loop + block reconciler.
+	hypeMgr, hypeErr := provider.BuildHyperEVMManagerFromConfig(cfg, logger)
+	if hypeErr != nil {
+		logger.Error("hyperevm_listener_init_failed", slog.String("error", hypeErr.Error()))
+	} else if hypeMgr.Mode() != "disabled" {
+		hypeRec := blockchain.NewHyperEVMReconciler(blockchain.HyperEVMReconcilerConfig{
+			Network:      cfg.HypeNetwork,
+			PollInterval: time.Duration(cfg.ChainReconcileSec) * time.Second,
+			Logger:       logger,
+		}, hypeMgr, repo)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			hypeMgr.RunHealthLoop(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			hypeRec.Run(ctx)
+		}()
+		logger.Info("hyperevm_listener_started", slog.String("hype_network", cfg.HypeNetwork), slog.Int64("chain_id", hypeMgr.ChainID()))
+	}
+
 	<-ctx.Done()
 	logger.Info("listener_shutting_down")
 	wg.Wait()

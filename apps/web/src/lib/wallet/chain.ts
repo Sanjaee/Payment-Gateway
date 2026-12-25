@@ -15,8 +15,14 @@ export const SUPPORTED_CHAINS: {
   {
     code: 'solana',
     name: 'Solana',
-    assets: ['SOL', 'USDC'],
+    assets: ['SOL', 'USDC', 'USDT'],
     accentClass: 'text-violet-400'
+  },
+  {
+    code: 'hyperevm',
+    name: 'HyperEVM',
+    assets: ['HYPE'],
+    accentClass: 'text-[#97FCE4]'
   }
 ];
 

@@ -23,7 +23,7 @@ interface CheckoutPayload {
     id: string;
     external_id: string;
     description: string;
-    chain?: 'bitcoin' | 'solana';
+    chain?: 'bitcoin' | 'solana' | 'hyperevm';
     asset?: string;
     network: string;
     // Bitcoin fields
@@ -248,6 +248,7 @@ export function PublicInvoicePage({
 
   const { invoice, branding } = data;
   const isSolana = invoice.chain === 'solana';
+  const isHyperEVM = invoice.chain === 'hyperevm';
   const accent = branding.accent_color || '#F7931A';
   const mins = Math.floor(secondsLeft / 60);
   const secs = secondsLeft % 60;
@@ -255,8 +256,8 @@ export function PublicInvoicePage({
   const safeSuccessUrl = sanitizeHttpUrl(invoice.success_url);
   const safeCancelUrl = sanitizeHttpUrl(invoice.cancel_url);
 
-  if (isSolana) {
-    const asset = invoice.asset || 'SOL';
+  if (isSolana || isHyperEVM) {
+    const asset = invoice.asset || (isHyperEVM ? 'HYPE' : 'SOL');
     const expectedUnits = invoice.expected_units ?? 0;
     const receivedUnits = invoice.received_units ?? 0;
     const amountDisplay = invoice.amount_display ?? '0';
@@ -267,11 +268,15 @@ export function PublicInvoicePage({
     const solProgress = expectedUnits > 0 ? Math.min(100, Math.round((receivedUnits / expectedUnits) * 100)) : 0;
     const solQrUri =
       invoice.qr ||
-      (asset === 'USDC' && invoice.token_mint
-        ? `solana:${invoice.deposit_address}?amount=${amountDisplay}&spl-token=${invoice.token_mint}`
-        : `solana:${invoice.deposit_address}?amount=${amountDisplay}`);
+      (isHyperEVM
+        ? `ethereum:${invoice.deposit_address}@${invoice.network === 'mainnet' ? 999 : 998}`
+        : asset !== 'SOL' && invoice.token_mint
+          ? `solana:${invoice.deposit_address}?amount=${amountDisplay}&spl-token=${invoice.token_mint}`
+          : `solana:${invoice.deposit_address}?amount=${amountDisplay}`);
     const solscanUrl = invoice.tx_id
-      ? `https://solscan.io/tx/${encodeURIComponent(invoice.tx_id)}${invoice.network === 'devnet' ? '?cluster=devnet' : ''}`
+      ? isHyperEVM
+        ? `https://${invoice.network === 'mainnet' ? '' : 'testnet.'}purrsec.com/tx/${encodeURIComponent(invoice.tx_id)}`
+        : `https://solscan.io/tx/${encodeURIComponent(invoice.tx_id)}${invoice.network === 'devnet' ? '?cluster=devnet' : ''}`
       : null;
 
     return (
@@ -297,7 +302,7 @@ export function PublicInvoicePage({
                     className="h-9 w-9 rounded-lg object-cover border border-[var(--border)]"
                   />
                 ) : (
-                  <ChainIcon chain="solana" size="lg" />
+                  <ChainIcon chain={isHyperEVM ? 'hyperevm' : asset === 'USDC' ? 'usdc' : asset === 'USDT' ? 'usdt' : 'solana'} size="lg" />
                 )}
                 <div className="min-w-0">
                   <div className="font-semibold text-sm truncate">{branding.display_name}</div>
@@ -307,7 +312,7 @@ export function PublicInvoicePage({
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                <Badge tone="info">SOLANA {invoice.network.toUpperCase()}</Badge>
+                <Badge tone="info">{isHyperEVM ? `HYPEREVM ${invoice.network.toUpperCase()}` : `SOLANA ${invoice.network.toUpperCase()}`}</Badge>
                 <StatusBadge status={invoice.status} />
               </div>
             </div>
@@ -318,7 +323,7 @@ export function PublicInvoicePage({
                   {amountDisplay} {asset}
                 </div>
                 <div className="text-xs text-[var(--fg-muted)] flex items-center justify-center gap-2">
-                  <span>{asset === 'USDC' ? 'USDC (SPL Token on Solana)' : 'Native SOL on Solana'}</span>
+                  <span>{isHyperEVM ? 'Native HYPE on HyperEVM' : asset !== 'SOL' ? `${asset} (SPL Token on Solana)` : 'Native SOL on Solana'}</span>
                   {formatAssetUsd(asset, Number(amountDisplay), market) && (
                     <span className="rounded-full border border-[var(--border)] px-2 py-0.5 tabular-nums text-[var(--fg)]">
                       ≈ {formatAssetUsd(asset, Number(amountDisplay), market)}

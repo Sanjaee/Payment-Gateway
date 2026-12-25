@@ -12,44 +12,63 @@ import {
   Label,
   Modal
 } from '@/components/ui/primitives';
+import { ChainIcon } from '@/components/ui/ChainIcon';
 import { apiRequest } from '@/lib/api/client';
 import { formatAssetUsd, useLiveMarketRates } from '@/lib/api/market';
 import { listVaultMetadata } from '@/lib/bitcoin/vault';
 import { isValidSolanaAddress, shortenSolanaAddress } from '@/lib/solana/address';
 import { getSolanaNetworkConfig, solanaTxExplorerUrl } from '@/lib/solana/networks';
-import { signSOLTransferLocally } from '@/lib/solana/signer';
-import { decimalToBaseUnits, formatSOL } from '@/lib/solana/token';
+import { signSOLTransferLocally, signSPLTransferLocally } from '@/lib/solana/signer';
+import { decimalToBaseUnits, formatBaseUnits, formatSOL } from '@/lib/solana/token';
 import { markTxNotified, toast } from '@/lib/stores/toastStore';
 import { useVaultStore } from '@/lib/stores/vaultStore';
 import { sanitizeDecimalInput } from '@/lib/utils';
-import type { SolanaWalletItem } from './SolanaDepositModal';
+import type { SolanaDepositAsset, SolanaWalletItem } from './SolanaDepositModal';
 
 const ESTIMATED_FEE_LAMPORTS = BigInt(5000);
+const MIN_SPL_UNITS = BigInt(10_000); // 0.01 USDC / USDT
+const ATA_RENT_WARN_LAMPORTS = BigInt(2_050_000); // ~0.00205 SOL for creating recipient ATA if missing
 
 export function SolanaWithdrawModal({
   open,
   onClose,
   network,
   wallet,
-  masterFingerprint
+  masterFingerprint,
+  initialAsset = 'SOL'
 }: {
   open: boolean;
   onClose: () => void;
   network: string;
   wallet: SolanaWalletItem | null;
   masterFingerprint?: string;
+  initialAsset?: SolanaDepositAsset;
 }) {
   const queryClient = useQueryClient();
   const { isUnlocked, unlockedFingerprint, seed, unlockWithPassword } = useVaultStore();
   const { market } = useLiveMarketRates();
   const netCfg = getSolanaNetworkConfig(network);
+  const [selectedAsset, setSelectedAsset] = useState<SolanaDepositAsset>(initialAsset);
+  const isSPL = selectedAsset === 'USDC' || selectedAsset === 'USDT';
+  const activeDecimals = isSPL ? 6 : 9;
+  const activeMint =
+    selectedAsset === 'USDC'
+      ? (wallet?.usdc_mint || netCfg.usdcMint)
+      : selectedAsset === 'USDT'
+        ? (wallet?.usdt_mint || netCfg.usdtMint)
+        : '';
+
   const solFiat = (lamports: bigint) =>
     formatAssetUsd('SOL', Number(lamports) / 1_000_000_000, market);
-  const solFiatStr = (solStr?: string) =>
-    formatAssetUsd('SOL', Number(solStr ?? '0'), market);
+  const assetFiatStr = (asset: SolanaDepositAsset, amtStr?: string) =>
+    formatAssetUsd(asset, Number(amtStr ?? '0'), market);
+  const activeUnitFiat = (units: bigint) => {
+    const divisor = isSPL ? 1_000_000 : 1_000_000_000;
+    return formatAssetUsd(selectedAsset, Number(units) / divisor, market);
+  };
 
   const [destAddress, setDestAddress] = useState('');
-  const [amountSol, setAmountSol] = useState('');
+  const [amountInput, setAmountInput] = useState('');
   const [vaultPass, setVaultPass] = useState('');
   const [showPassphrase, setShowPassphrase] = useState(false);
   const [passphrase, setPassphrase] = useState('');
@@ -57,10 +76,17 @@ export function SolanaWithdrawModal({
   const [errMsg, setErrMsg] = useState('');
   const [completed, setCompleted] = useState<{
     signature: string;
+    asset: SolanaDepositAsset;
     amount: string;
     platformFee?: string;
     treasury?: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setSelectedAsset(initialAsset);
+    }
+  }, [open, initialAsset]);
 
   const { data: feeInfo } = useQuery({
     queryKey: ['solana-blockhash-fee-info', network],
@@ -93,7 +119,7 @@ export function SolanaWithdrawModal({
 
   const reset = () => {
     setDestAddress('');
-    setAmountSol('');
+    setAmountInput('');
     setVaultPass('');
     setPassphrase('');
     setErrMsg('');
@@ -112,36 +138,47 @@ export function SolanaWithdrawModal({
   };
 
   const availLamports = BigInt(wallet?.sol_balance_lamports ?? 0);
+  const availTokenUnits =
+    selectedAsset === 'USDC'
+      ? BigInt(wallet?.usdc_balance_units ?? 0)
+      : selectedAsset === 'USDT'
+        ? BigInt(wallet?.usdt_balance_units ?? 0)
+        : availLamports;
+
   const availAfterNet = availLamports > ESTIMATED_FEE_LAMPORTS ? availLamports - ESTIMATED_FEE_LAMPORTS : BigInt(0);
   const maxSendLamports =
     platformFeeEnabled && platformFeeBps > 0
       ? (availAfterNet * BigInt(10000)) / BigInt(10000 + platformFeeBps)
       : availAfterNet;
+  const maxSendUnits = isSPL ? availTokenUnits : maxSendLamports;
 
-  let parsedLamports = BigInt(0);
+  let parsedUnits = BigInt(0);
   try {
-    if (amountSol.trim()) {
-      parsedLamports = decimalToBaseUnits(amountSol, 9);
+    if (amountInput.trim()) {
+      parsedUnits = decimalToBaseUnits(amountInput, activeDecimals);
     }
   } catch {
-    parsedLamports = BigInt(0);
+    parsedUnits = BigInt(0);
   }
   const platformFeeLamports =
-    platformFeeEnabled && platformFeeBps > 0 && parsedLamports > BigInt(0)
+    !isSPL && platformFeeEnabled && platformFeeBps > 0 && parsedUnits > BigInt(0)
       ? (() => {
-          const f = (parsedLamports * BigInt(platformFeeBps)) / BigInt(10000);
+          const f = (parsedUnits * BigInt(platformFeeBps)) / BigInt(10000);
           return f >= platformFeeMinLamports ? f : BigInt(0);
         })()
       : BigInt(0);
-  const totalSpendLamports = parsedLamports + ESTIMATED_FEE_LAMPORTS + platformFeeLamports;
-  const remainingAfter =
-    parsedLamports > BigInt(0) && availLamports >= totalSpendLamports
+  const totalSpendLamports = !isSPL ? parsedUnits + ESTIMATED_FEE_LAMPORTS + platformFeeLamports : BigInt(0);
+  const remainingAfter = isSPL
+    ? parsedUnits > BigInt(0) && availTokenUnits >= parsedUnits
+      ? availTokenUnits - parsedUnits
+      : null
+    : parsedUnits > BigInt(0) && availLamports >= totalSpendLamports
       ? availLamports - totalSpendLamports
       : null;
 
   const handleUseMax = () => {
-    if (maxSendLamports <= BigInt(0)) return;
-    setAmountSol(formatSOL(maxSendLamports));
+    if (maxSendUnits <= BigInt(0)) return;
+    setAmountInput(formatBaseUnits(maxSendUnits, activeDecimals));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -156,27 +193,43 @@ export function SolanaWithdrawModal({
       setErrMsg('Invalid Solana destination address.');
       return;
     }
-    let lamports: bigint;
+    let units: bigint;
     try {
-      lamports = decimalToBaseUnits(amountSol, 9);
+      units = decimalToBaseUnits(amountInput, activeDecimals);
     } catch (err) {
-      setErrMsg(err instanceof Error ? err.message : 'Invalid SOL amount.');
+      setErrMsg(err instanceof Error ? err.message : `Invalid ${selectedAsset} amount.`);
       return;
     }
-    if (lamports < minWithdrawalLamports) {
-      setErrMsg(`Minimum SOL withdrawal is ${formatSOL(minWithdrawalLamports)} SOL.`);
-      return;
-    }
-    const txFeeLamports =
-      platformFeeEnabled && platformFeeBps > 0
-        ? (() => {
-            const f = (lamports * BigInt(platformFeeBps)) / BigInt(10000);
-            return f >= platformFeeMinLamports ? f : BigInt(0);
-          })()
-        : BigInt(0);
-    if (lamports + ESTIMATED_FEE_LAMPORTS + txFeeLamports > availLamports) {
-      setErrMsg('Insufficient SOL balance to cover amount, platform fee, and network fee.');
-      return;
+
+    if (isSPL) {
+      if (units < MIN_SPL_UNITS) {
+        setErrMsg(`Minimum ${selectedAsset} withdrawal is 0.01 ${selectedAsset}.`);
+        return;
+      }
+      if (units > availTokenUnits) {
+        setErrMsg(`Insufficient ${selectedAsset} balance.`);
+        return;
+      }
+      if (availLamports < ESTIMATED_FEE_LAMPORTS) {
+        setErrMsg('Insufficient SOL balance to pay Solana network gas fee (~0.000005 SOL).');
+        return;
+      }
+    } else {
+      if (units < minWithdrawalLamports) {
+        setErrMsg(`Minimum SOL withdrawal is ${formatSOL(minWithdrawalLamports)} SOL.`);
+        return;
+      }
+      const txFeeLamports =
+        platformFeeEnabled && platformFeeBps > 0
+          ? (() => {
+              const f = (units * BigInt(platformFeeBps)) / BigInt(10000);
+              return f >= platformFeeMinLamports ? f : BigInt(0);
+            })()
+          : BigInt(0);
+      if (units + ESTIMATED_FEE_LAMPORTS + txFeeLamports > availLamports) {
+        setErrMsg('Insufficient SOL balance to cover amount, platform fee, and network fee.');
+        return;
+      }
     }
 
     setBusy(true);
@@ -207,67 +260,113 @@ export function SolanaWithdrawModal({
         platform_treasury_address?: string;
       }>('/api/v1/solana/blockhash');
 
-      const liveFeeEnabled = Boolean(bh.platform_fee_enabled && bh.platform_treasury_address);
-      const liveFeeBps = liveFeeEnabled ? (bh.platform_fee_bps ?? 0) : 0;
-      const liveMinFee = BigInt(bh.platform_fee_min_lamports ?? 1000);
-      const liveFeeLamports =
-        liveFeeEnabled && liveFeeBps > 0
-          ? (() => {
-              const f = (lamports * BigInt(liveFeeBps)) / BigInt(10000);
-              return f >= liveMinFee ? f : BigInt(0);
-            })()
-          : BigInt(0);
-      const feeObj =
-        liveFeeLamports > BigInt(0) && bh.platform_treasury_address
-          ? { address: bh.platform_treasury_address, lamports: liveFeeLamports }
-          : null;
-
       const feeLamports = BigInt(bh.estimated_fee_lamports || 5000);
-      const signed = signSOLTransferLocally(
-        activeSeed,
-        {
-          network: netCfg.id,
-          fromAddress: wallet.public_address,
-          toAddress: dest,
-          lamports,
-          recentBlockhash: bh.blockhash,
-          estimatedFeeLamports: feeLamports,
-          platformFee: feeObj
-        },
-        {
-          toAddress: dest,
-          lamports,
-          network: netCfg.id,
-          platformFee: feeObj
-        },
-        wallet.derivation_path
-      );
+      let res: { signature: string; network: string };
+      let sentDisplay: string;
+      let platformFeeDisplay: string | undefined;
+      let treasuryDisplay: string | undefined;
 
-      const res = await apiRequest<{ signature: string; network: string }>('/api/v1/solana/broadcast', {
-        method: 'POST',
-        body: JSON.stringify({
-          tx_base64: signed.txBase64,
-          to_address: dest,
-          lamports: Number(lamports),
-          platform_fee_lamports: Number(liveFeeLamports)
-        })
-      });
+      if (isSPL) {
+        const signed = signSPLTransferLocally(
+          activeSeed,
+          {
+            network: netCfg.id,
+            fromAddress: wallet.public_address,
+            toAddress: dest,
+            mintAddress: activeMint,
+            decimals: activeDecimals,
+            amountUnits: units,
+            recentBlockhash: bh.blockhash,
+            estimatedFeeLamports: feeLamports,
+            createDestATAIfMissing: true
+          },
+          {
+            toAddress: dest,
+            mintAddress: activeMint,
+            decimals: activeDecimals,
+            amountUnits: units,
+            network: netCfg.id
+          },
+          wallet.derivation_path
+        );
 
-      const sentDisplay = formatSOL(lamports);
+        res = await apiRequest<{ signature: string; network: string }>('/api/v1/solana/broadcast', {
+          method: 'POST',
+          body: JSON.stringify({
+            asset: selectedAsset,
+            tx_base64: signed.txBase64,
+            to_address: dest,
+            amount_units: Number(units)
+          })
+        });
+        sentDisplay = formatBaseUnits(units, activeDecimals);
+      } else {
+        const liveFeeEnabled = Boolean(bh.platform_fee_enabled && bh.platform_treasury_address);
+        const liveFeeBps = liveFeeEnabled ? (bh.platform_fee_bps ?? 0) : 0;
+        const liveMinFee = BigInt(bh.platform_fee_min_lamports ?? 1000);
+        const liveFeeLamports =
+          liveFeeEnabled && liveFeeBps > 0
+            ? (() => {
+                const f = (units * BigInt(liveFeeBps)) / BigInt(10000);
+                return f >= liveMinFee ? f : BigInt(0);
+              })()
+            : BigInt(0);
+        const feeObj =
+          liveFeeLamports > BigInt(0) && bh.platform_treasury_address
+            ? { address: bh.platform_treasury_address, lamports: liveFeeLamports }
+            : null;
+
+        const signed = signSOLTransferLocally(
+          activeSeed,
+          {
+            network: netCfg.id,
+            fromAddress: wallet.public_address,
+            toAddress: dest,
+            lamports: units,
+            recentBlockhash: bh.blockhash,
+            estimatedFeeLamports: feeLamports,
+            platformFee: feeObj
+          },
+          {
+            toAddress: dest,
+            lamports: units,
+            network: netCfg.id,
+            platformFee: feeObj
+          },
+          wallet.derivation_path
+        );
+
+        res = await apiRequest<{ signature: string; network: string }>('/api/v1/solana/broadcast', {
+          method: 'POST',
+          body: JSON.stringify({
+            asset: 'SOL',
+            tx_base64: signed.txBase64,
+            to_address: dest,
+            lamports: Number(units),
+            platform_fee_lamports: Number(liveFeeLamports)
+          })
+        });
+
+        sentDisplay = formatSOL(units);
+        platformFeeDisplay = liveFeeLamports > BigInt(0) ? formatSOL(liveFeeLamports) : undefined;
+        treasuryDisplay = bh.platform_treasury_address;
+      }
+
       setCompleted({
         signature: res.signature,
+        asset: selectedAsset,
         amount: sentDisplay,
-        platformFee: liveFeeLamports > BigInt(0) ? formatSOL(liveFeeLamports) : undefined,
-        treasury: bh.platform_treasury_address
+        platformFee: platformFeeDisplay,
+        treasury: treasuryDisplay
       });
       setVaultPass('');
       setPassphrase('');
       markTxNotified('sol:out:recent', 15_000);
       if (markTxNotified(`sol:out:${res.signature}`)) {
-        const sentFiat = solFiat(lamports);
+        const sentFiat = activeUnitFiat(units);
         toast({
-          title: 'SOL Sent',
-          description: `-${sentDisplay} SOL${sentFiat ? ` (≈ ${sentFiat})` : ''}`
+          title: `${selectedAsset} Sent`,
+          description: `-${sentDisplay} ${selectedAsset}${sentFiat ? ` (≈ ${sentFiat})` : ''}`
         });
       }
       await queryClient.invalidateQueries({ queryKey: ['solana-wallets'] });
@@ -282,7 +381,7 @@ export function SolanaWithdrawModal({
         void queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] });
       }, 6000);
     } catch (err) {
-      setErrMsg(err instanceof Error ? err.message : 'Failed to sign or broadcast SOL withdrawal.');
+      setErrMsg(err instanceof Error ? err.message : `Failed to sign or broadcast ${selectedAsset} withdrawal.`);
     } finally {
       setBusy(false);
     }
@@ -292,7 +391,7 @@ export function SolanaWithdrawModal({
     <Modal
       open={open}
       onClose={handleClose}
-      title={completed ? 'Withdrawal complete' : 'Withdraw SOL'}
+      title={completed ? 'Withdrawal complete' : `Withdraw ${selectedAsset}`}
       maxWidthClass="max-w-lg"
     >
       {completed ? (
@@ -302,16 +401,18 @@ export function SolanaWithdrawModal({
               <Check className="h-6 w-6" />
             </div>
             <div className="text-lg font-semibold">Withdrawal sent</div>
-            <p className="text-xs text-[var(--fg-muted)]">Your Solana transfer has been broadcast.</p>
+            <p className="text-xs text-[var(--fg-muted)]">
+              Your {completed.asset} transfer on Solana has been broadcast.
+            </p>
           </div>
           <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 space-y-2.5 text-xs tabular-nums">
             <div className="flex items-center justify-between">
               <span className="text-[var(--fg-muted)]">Amount</span>
               <span className="font-semibold">
-                {completed.amount} SOL
-                {solFiatStr(completed.amount) && (
+                {completed.amount} {completed.asset}
+                {assetFiatStr(completed.asset, completed.amount) && (
                   <span className="ml-1.5 font-normal text-[var(--fg-muted)]">
-                    ≈ {solFiatStr(completed.amount)}
+                    ≈ {assetFiatStr(completed.asset, completed.amount)}
                   </span>
                 )}
               </span>
@@ -332,9 +433,9 @@ export function SolanaWithdrawModal({
                 <span className="text-[var(--fg-muted)]">Platform fee</span>
                 <span>
                   {completed.platformFee} SOL
-                  {solFiatStr(completed.platformFee) && (
+                  {assetFiatStr('SOL', completed.platformFee) && (
                     <span className="ml-1.5 text-[var(--fg-muted)]">
-                      ≈ {solFiatStr(completed.platformFee)}
+                      ≈ {assetFiatStr('SOL', completed.platformFee)}
                     </span>
                   )}
                   {completed.treasury && (
@@ -372,26 +473,80 @@ export function SolanaWithdrawModal({
         </div>
       ) : (
         <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--bg)] p-0.5 gap-0.5">
+              {(
+                [
+                  { id: 'SOL', icon: 'solana', activeClass: 'bg-violet-500 text-white' },
+                  { id: 'USDC', icon: 'usdc', activeClass: 'bg-[#2775CA] text-white' },
+                  { id: 'USDT', icon: 'usdt', activeClass: 'bg-[#26A17B] text-white' }
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  data-testid={`withdraw-sol-asset-${tab.id.toLowerCase()}`}
+                  onClick={() => {
+                    setSelectedAsset(tab.id);
+                    setAmountInput('');
+                    setErrMsg('');
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+                    selectedAsset === tab.id
+                      ? tab.activeClass
+                      : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'
+                  }`}
+                >
+                  <ChainIcon chain={tab.icon} size="sm" />
+                  {tab.id}
+                </button>
+              ))}
+            </div>
+            <Badge tone={netCfg.isTestnet ? 'info' : 'bitcoin'}>{netCfg.id.toUpperCase()}</Badge>
+          </div>
+
           <div className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--bg)] px-4 py-3 text-xs tabular-nums">
             <div>
               <div className="text-[var(--fg-muted)]">
                 {remainingAfter !== null ? 'Remaining balance' : 'Available balance'}
               </div>
-              <div className="text-sm font-semibold text-emerald-400">
-                {remainingAfter !== null ? `${formatSOL(remainingAfter)} SOL` : `${formatSOL(availLamports)} SOL`}
+              <div className={`text-sm font-semibold ${selectedAsset === 'USDC' ? 'text-sky-400' : selectedAsset === 'USDT' ? 'text-teal-400' : 'text-emerald-400'}`}>
+                {remainingAfter !== null
+                  ? `${formatBaseUnits(remainingAfter, activeDecimals)} ${selectedAsset}`
+                  : `${formatBaseUnits(availTokenUnits, activeDecimals)} ${selectedAsset}`}
               </div>
-              {solFiat(remainingAfter !== null ? remainingAfter : availLamports) && (
+              {activeUnitFiat(remainingAfter !== null ? remainingAfter : availTokenUnits) && (
                 <div className="text-[11px] text-[var(--fg-muted)]">
-                  ≈ {solFiat(remainingAfter !== null ? remainingAfter : availLamports)}
+                  ≈ {activeUnitFiat(remainingAfter !== null ? remainingAfter : availTokenUnits)}
                 </div>
               )}
             </div>
-            <Badge tone={netCfg.isTestnet ? 'info' : 'bitcoin'}>{netCfg.id.toUpperCase()}</Badge>
+            {isSPL && (
+              <div className="text-right">
+                <div className="text-[10px] text-[var(--fg-muted)]">SOL Gas</div>
+                <div className="font-mono text-xs text-emerald-400">{formatSOL(availLamports)} SOL</div>
+              </div>
+            )}
           </div>
+
+          {isSPL && (
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-muted)]/40 px-3 py-2 text-[11px] flex items-center justify-between gap-2">
+              <span className="text-[var(--fg-muted)] shrink-0">Token CA:</span>
+              <span className="font-mono truncate" title={activeMint}>
+                {shortenSolanaAddress(activeMint, 8)}
+              </span>
+            </div>
+          )}
+
+          {isSPL && availLamports < ATA_RENT_WARN_LAMPORTS && (
+            <Alert tone="warning">
+              Low SOL gas ({formatSOL(availLamports)} SOL). If the recipient does not already hold {selectedAsset}, Solana requires ~0.00204 SOL rent to create their token account.
+            </Alert>
+          )}
 
           {!wallet && (
             <Alert tone="warning">
-              No Solana address activated yet. Click Deposit while on SOL to derive your local Solana address first.
+              No Solana address activated yet. Click Deposit to derive your local Solana address first.
             </Alert>
           )}
           {errMsg && <Alert tone="danger">{errMsg}</Alert>}
@@ -409,11 +564,11 @@ export function SolanaWithdrawModal({
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <Label htmlFor="sol-wd-amt">Amount (SOL)</Label>
+              <Label htmlFor="sol-wd-amt">Amount ({selectedAsset})</Label>
               <button
                 type="button"
                 onClick={handleUseMax}
-                disabled={maxSendLamports <= BigInt(0)}
+                disabled={maxSendUnits <= BigInt(0)}
                 className="text-[11px] font-medium text-violet-400 hover:underline disabled:opacity-40 cursor-pointer"
               >
                 Use Max
@@ -423,35 +578,39 @@ export function SolanaWithdrawModal({
               id="sol-wd-amt"
               inputMode="decimal"
               required
-              placeholder="0.01"
-              value={amountSol}
-              onChange={(e) => setAmountSol(sanitizeDecimalInput(e.target.value, 9))}
+              placeholder={isSPL ? '10.00' : '0.01'}
+              value={amountInput}
+              onChange={(e) => setAmountInput(sanitizeDecimalInput(e.target.value, activeDecimals))}
             />
-            {parsedLamports > BigInt(0) && solFiat(parsedLamports) && (
+            {parsedUnits > BigInt(0) && activeUnitFiat(parsedUnits) && (
               <div className="text-[11px] text-violet-300/90 tabular-nums">
-                ≈ {solFiat(parsedLamports)}
+                ≈ {activeUnitFiat(parsedUnits)}
               </div>
             )}
             <div className="text-[11px] text-[var(--fg-muted)] tabular-nums space-y-0.5">
               <div>Estimated network fee: 0.000005 SOL (5,000 lamports)</div>
-              {platformFeeEnabled && (
-                <div>
-                  Min withdrawal: {formatSOL(minWithdrawalLamports)} SOL • Platform fee:{' '}
-                  {(platformFeeBps / 100).toFixed(2)}%
-                </div>
+              {isSPL ? (
+                <div>Min withdrawal: 0.01 {selectedAsset} • Auto-creates recipient ATA if missing</div>
+              ) : (
+                platformFeeEnabled && (
+                  <div>
+                    Min withdrawal: {formatSOL(minWithdrawalLamports)} SOL • Platform fee:{' '}
+                    {(platformFeeBps / 100).toFixed(2)}%
+                  </div>
+                )
               )}
             </div>
           </div>
 
-          {parsedLamports > BigInt(0) && (
+          {!isSPL && parsedUnits > BigInt(0) && (
             <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3.5 space-y-1.5 text-xs tabular-nums">
               <div className="flex justify-between">
                 <span className="text-[var(--fg-muted)]">Send Amount</span>
                 <span className="font-medium">
-                  {formatSOL(parsedLamports)} SOL
-                  {solFiat(parsedLamports) && (
+                  {formatSOL(parsedUnits)} SOL
+                  {solFiat(parsedUnits) && (
                     <span className="ml-1.5 font-normal text-[var(--fg-muted)]">
-                      ≈ {solFiat(parsedLamports)}
+                      ≈ {solFiat(parsedUnits)}
                     </span>
                   )}
                 </span>
@@ -547,7 +706,7 @@ export function SolanaWithdrawModal({
 
           <Button type="submit" variant="primary" className="w-full" disabled={busy || !wallet}>
             <ArrowUpRight className="h-4 w-4" />
-            {busy ? 'Signing locally & broadcasting...' : 'Sign & Send SOL'}
+            {busy ? 'Signing locally & broadcasting...' : `Sign & Send ${selectedAsset}`}
           </Button>
         </form>
       )}

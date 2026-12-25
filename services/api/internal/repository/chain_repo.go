@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"btc-gateway/api/internal/evm"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -307,6 +309,27 @@ func (r *Repository) PersistChainProviderHealth(ctx context.Context, chain, netw
 	return err
 }
 
+type ChainCheckpoint struct {
+	Chain             string
+	Network           string
+	LastSlotOrHeight  int64
+	LastCursor        string
+	ActiveProvider    string
+	ReconciliationGap bool
+}
+
+func (r *Repository) GetChainCheckpoint(ctx context.Context, chain, network string) (ChainCheckpoint, error) {
+	var cp ChainCheckpoint
+	cp.Chain = chain
+	cp.Network = network
+	err := r.pool.QueryRow(ctx, `
+		SELECT last_slot_or_height, last_cursor, active_provider, reconciliation_gap
+		FROM chain_checkpoints
+		WHERE chain_code = $1 AND network_code = $2
+	`, chain, network).Scan(&cp.LastSlotOrHeight, &cp.LastCursor, &cp.ActiveProvider, &cp.ReconciliationGap)
+	return cp, err
+}
+
 func (r *Repository) UpdateChainCheckpoint(ctx context.Context, chain, network string, slotOrHeight int64, cursor, activeProvider string, gap bool) error {
 	_, err := r.pool.Exec(ctx, `
 		INSERT INTO chain_checkpoints (chain_code, network_code, last_slot_or_height, last_cursor, active_provider, reconciliation_gap, last_reconciled_at, updated_at)
@@ -481,6 +504,8 @@ func (r *Repository) CreateMultiChainInvoice(ctx context.Context, in CreateMulti
 	prefix := "inv_sol_"
 	if in.Chain == "bitcoin" {
 		prefix = "inv_btc_"
+	} else if in.Chain == "hyperevm" {
+		prefix = "inv_hype_"
 	}
 	pubID := prefix + hex.EncodeToString(randBytes)
 	metaJSON := []byte("{}")
@@ -734,6 +759,14 @@ func (r *Repository) ListMerchantTokenBalances(ctx context.Context, merchantID u
 	return out, rows.Err()
 }
 
+// BuildPaymentURI builds a chain-appropriate payment URI (Solana Pay or EIP-681 HyperEVM).
+func BuildPaymentURI(chain, network, address, asset, amountDisplay, tokenMint string, reference ...string) string {
+	if strings.EqualFold(strings.TrimSpace(chain), "hyperevm") {
+		return evm.BuildHyperEVMPayURI(address, network, amountDisplay)
+	}
+	return BuildSolanaPayURI(address, asset, amountDisplay, tokenMint, reference...)
+}
+
 // BuildSolanaPayURI constructs a standard Solana Pay URI for native SOL or SPL tokens (e.g. USDC),
 // optionally including a unique reference public key for deterministic invoice attribution.
 func BuildSolanaPayURI(address, asset, amountDisplay, tokenMint string, reference ...string) string {
@@ -745,7 +778,7 @@ func BuildSolanaPayURI(address, asset, amountDisplay, tokenMint string, referenc
 	if strings.TrimSpace(amountDisplay) != "" {
 		q.Set("amount", strings.TrimSpace(amountDisplay))
 	}
-	if strings.EqualFold(strings.TrimSpace(asset), "USDC") && strings.TrimSpace(tokenMint) != "" {
+	if !strings.EqualFold(strings.TrimSpace(asset), "SOL") && strings.TrimSpace(tokenMint) != "" {
 		q.Set("spl-token", strings.TrimSpace(tokenMint))
 	}
 	if len(reference) > 0 && strings.TrimSpace(reference[0]) != "" {
@@ -810,7 +843,7 @@ func (r *Repository) GetMultiChainPublicCheckoutView(ctx context.Context, public
 	if strings.TrimSpace(branding.AccentColor) == "" {
 		branding.AccentColor = "#F7931A"
 	}
-	qr := BuildSolanaPayURI(inv.ReceivingAddress, inv.Asset, inv.ExpectedAmountDisplay, inv.TokenMint, inv.ReferencePubkey)
+	qr := BuildPaymentURI(inv.Chain, inv.Network, inv.ReceivingAddress, inv.Asset, inv.ExpectedAmountDisplay, inv.TokenMint, inv.ReferencePubkey)
 	invURL := strings.TrimRight(strings.TrimSpace(publicBaseURL), "/") + "/checkout/" + inv.PublicID
 	inv.QR = qr
 	inv.InvoiceURL = invURL

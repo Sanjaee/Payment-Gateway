@@ -41,6 +41,16 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	hypeStatus := "disabled"
+	if s.hypeMgr != nil && s.hypeMgr.Mode() != "disabled" {
+		hypeSnap := s.hypeMgr.Snapshot()
+		if hypeSnap.HealthyCount > 0 {
+			hypeStatus = "up"
+		} else {
+			hypeStatus = "degraded"
+		}
+	}
+
 	overall := "ok"
 	code := http.StatusOK
 	if dbStatus == "down" {
@@ -56,6 +66,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"redis":           redisStatus,
 		"bitcoin_rpc":     btcStatus,
 		"solana":          solStatus,
+		"hyperevm":        hypeStatus,
 		"active_provider": activeProv,
 		"blocks":          blocks,
 		"timestamp":       time.Now().UTC().Format(time.RFC3339),
@@ -126,6 +137,42 @@ func (s *Server) handleHealthSolana(w http.ResponseWriter, r *http.Request) {
 		"failover_count":  snap.FailoverCount,
 		"ws_connected":    snap.WSConnected,
 		"providers":       sanitizeSolanaProviders(snap.Providers),
+		"updated_at":      snap.UpdatedAt.Format(time.RFC3339),
+	})
+}
+
+func (s *Server) handleHealthHyperEVM(w http.ResponseWriter, r *http.Request) {
+	if s.hypeMgr == nil || s.hypeMgr.Mode() == "disabled" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":        "disabled",
+			"chain":         "hyperevm",
+			"network":       s.cfg.HypeNetwork,
+			"provider_mode": "disabled",
+			"healthy_count": 0,
+			"total_count":   0,
+			"providers":     []any{},
+		})
+		return
+	}
+	snap := s.hypeMgr.Snapshot()
+	status := "healthy"
+	code := http.StatusOK
+	if snap.HealthyCount == 0 {
+		status = "degraded"
+		code = http.StatusServiceUnavailable
+	}
+	writeJSON(w, code, map[string]any{
+		"status":          status,
+		"chain":           "hyperevm",
+		"network":         snap.Network,
+		"chain_id":        snap.ChainID,
+		"provider_mode":   snap.Mode,
+		"active_provider": snap.ActiveProvider,
+		"verified_block":  snap.VerifiedBlock,
+		"healthy_count":   snap.HealthyCount,
+		"total_count":     snap.TotalCount,
+		"failover_count":  snap.FailoverCount,
+		"providers":       snap.Providers,
 		"updated_at":      snap.UpdatedAt.Format(time.RFC3339),
 	})
 }

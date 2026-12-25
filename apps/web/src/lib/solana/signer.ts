@@ -3,7 +3,13 @@ import { base58, base64 } from '@scure/base';
 import { zeroBytes } from '../bitcoin/derivation';
 import { deriveSolanaKeypairFromSeed } from './derivation';
 import type { SolanaNetwork } from './networks';
-import { buildSOLTransferMessage, serializeSignedLegacyTransaction, type SOLTransferDraft } from './transaction';
+import {
+  buildSOLTransferMessage,
+  buildSPLTransferMessage,
+  serializeSignedLegacyTransaction,
+  type SOLTransferDraft,
+  type SPLTransferDraft
+} from './transaction';
 
 export interface SignedSolanaTxResult {
   signature: string;
@@ -13,6 +19,18 @@ export interface SignedSolanaTxResult {
   toAddress: string;
   lamports: bigint;
   platformFeeLamports: bigint;
+  estimatedFeeLamports: bigint;
+}
+
+export interface SignedSPLTxResult {
+  signature: string;
+  txBase64: string;
+  network: SolanaNetwork;
+  fromAddress: string;
+  toAddress: string;
+  mintAddress: string;
+  decimals: number;
+  amountUnits: bigint;
   estimatedFeeLamports: bigint;
 }
 
@@ -84,5 +102,61 @@ export function verifySolanaSignature(message: Uint8Array, signatureBase58: stri
     return ed25519.verify(sig, message, pub);
   } catch {
     return false;
+  }
+}
+
+/**
+ * Signs an SPL Token (USDC/USDT) TransferChecked transaction locally inside the browser vault
+ * after verifying destination, token mint, decimals, exact integer base units, and network.
+ */
+export function signSPLTransferLocally(
+  masterSeed: Uint8Array,
+  draft: SPLTransferDraft,
+  expected: {
+    toAddress: string;
+    mintAddress: string;
+    decimals: number;
+    amountUnits: bigint;
+    network: SolanaNetwork;
+  },
+  derivationPath = "m/44'/501'/0'/0'"
+): SignedSPLTxResult {
+  if (draft.network !== expected.network) {
+    throw new Error('Solana network mismatch before signing');
+  }
+  if (draft.toAddress.trim() !== expected.toAddress.trim()) {
+    throw new Error('Destination address mismatch before signing');
+  }
+  if (draft.mintAddress.trim() !== expected.mintAddress.trim()) {
+    throw new Error('SPL token mint mismatch before signing');
+  }
+  if (draft.decimals !== expected.decimals) {
+    throw new Error('SPL token decimals mismatch before signing');
+  }
+  if (draft.amountUnits !== expected.amountUnits || draft.amountUnits <= BigInt(0)) {
+    throw new Error('SPL transfer amount mismatch before signing');
+  }
+
+  const kp = deriveSolanaKeypairFromSeed(masterSeed, derivationPath);
+  try {
+    if (kp.publicAddress !== draft.fromAddress.trim()) {
+      throw new Error('Derived Solana wallet does not match sender address');
+    }
+    const message = buildSPLTransferMessage(draft);
+    const sig = ed25519.sign(message, kp.secretKeySeed);
+    const rawTx = serializeSignedLegacyTransaction(message, sig);
+    return {
+      signature: base58.encode(sig),
+      txBase64: base64.encode(rawTx),
+      network: draft.network,
+      fromAddress: kp.publicAddress,
+      toAddress: draft.toAddress.trim(),
+      mintAddress: draft.mintAddress.trim(),
+      decimals: draft.decimals,
+      amountUnits: draft.amountUnits,
+      estimatedFeeLamports: draft.estimatedFeeLamports
+    };
+  } finally {
+    zeroBytes(kp.secretKeySeed);
   }
 }

@@ -1,6 +1,7 @@
 export const LAMPORTS_PER_SOL = BigInt(1_000_000_000);
 export const SOL_DECIMALS = 9;
 export const USDC_DECIMALS = 6;
+export const USDT_DECIMALS = 6;
 
 /**
  * Parses a decimal string into exact integer base units using BigInt (zero floating-point math).
@@ -38,4 +39,8 @@ export function formatSOL(lamports: bigint): string {
 
 export function formatUSDC(units: bigint): string {
   return formatBaseUnits(units, USDC_DECIMALS);
+}
+
+export function formatUSDT(units: bigint): string {
+  return formatBaseUnits(units, USDT_DECIMALS);
 }

@@ -89,13 +89,22 @@ func TestBuildCurrencyCatalog(t *testing.T) {
 			t.Fatalf("unexpected entry code=%q currency=%q", code, currency)
 		}
 		imgURL, _ := entry["image_url"].(string)
-		iconURL, _ := entry["icon"].(string)
-		if imgURL == "" || iconURL == "" || imgURL != iconURL {
-			t.Fatalf("expected matching non-empty image_url & icon for %s, got image_url=%q icon=%q", code, imgURL, iconURL)
+		if imgURL == "" {
+			t.Fatalf("expected non-empty image_url for %s", code)
+		}
+		for _, removed := range []string{"icon", "cid", "symbol", "asset", "price_usd_numeric"} {
+			if _, exists := entry[removed]; exists {
+				t.Fatalf("expected redundant field %q to be removed for %s", removed, code)
+			}
 		}
 		wlReq, ok := entry["whitelabel_request"].(map[string]any)
-		if !ok || wlReq["code"] != code || wlReq["currency"] != currency || wlReq["endpoint"] != "/v1/invoices" {
+		if !ok || wlReq["code"] != code || wlReq["endpoint"] != "/v1/invoices" || wlReq["mode"] != "whitelabel" {
 			t.Fatalf("invalid whitelabel_request for %s: %+v", code, entry["whitelabel_request"])
+		}
+		for _, removed := range []string{"currency", "chain", "asset"} {
+			if _, exists := wlReq[removed]; exists {
+				t.Fatalf("expected redundant whitelabel_request field %q to be removed for %s", removed, code)
+			}
 		}
 	}
 

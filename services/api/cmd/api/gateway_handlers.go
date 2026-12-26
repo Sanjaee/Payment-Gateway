@@ -230,96 +230,72 @@ func (s *Server) buildCurrencyCatalogFromSnapshot(solanaEnabled bool, onlyEnable
 	btcEntry := map[string]any{
 		"code":                  "BTC",
 		"currency":              "BTC",
-		"cid":                   "BTC",
-		"symbol":                "BTC",
 		"name":                  "Bitcoin",
 		"chain":                 "bitcoin",
 		"network":               s.cfg.Network,
-		"asset":                 "BTC",
 		"decimals":              8,
 		"min_amount":            "0.00000546",
 		"change_24h_pct":        btcChg,
 		"price_source":          btcSrc,
 		"white_label_supported": true,
 		"enabled":               true,
-		"icon":                  s.currencyIconURL("BTC"),
 		"image_url":             s.currencyIconURL("BTC"),
 		"whitelabel_request": map[string]any{
 			"endpoint": "/v1/invoices",
 			"method":   "POST",
 			"code":     "BTC",
-			"currency": "BTC",
-			"chain":    "bitcoin",
-			"asset":    "BTC",
 			"mode":     "whitelabel",
 		},
 	}
 	if btcUSD > 0 {
 		btcEntry["price_usd"] = fmt.Sprintf("%.2f", btcUSD)
-		btcEntry["price_usd_numeric"] = btcUSD
 	}
 	applyUSDCalculation(btcEntry, "BTC", amountUSDStr, btcUSD)
 
 	solEntry := map[string]any{
 		"code":                  "SOL",
 		"currency":              "SOL",
-		"cid":                   "SOL",
-		"symbol":                "SOL",
 		"name":                  "Solana",
 		"chain":                 "solana",
 		"network":               s.cfg.SolNetwork,
-		"asset":                 "SOL",
 		"decimals":              9,
 		"min_amount":            "0.000100000",
 		"change_24h_pct":        solChg,
 		"price_source":          solSrc,
 		"white_label_supported": true,
 		"enabled":               solanaEnabled,
-		"icon":                  s.currencyIconURL("SOL"),
 		"image_url":             s.currencyIconURL("SOL"),
 		"whitelabel_request": map[string]any{
 			"endpoint": "/v1/invoices",
 			"method":   "POST",
 			"code":     "SOL",
-			"currency": "SOL",
-			"chain":    "solana",
-			"asset":    "SOL",
 			"mode":     "whitelabel",
 		},
 	}
 	if solUSD > 0 {
 		solEntry["price_usd"] = fmt.Sprintf("%.2f", solUSD)
-		solEntry["price_usd_numeric"] = solUSD
 	}
 	applyUSDCalculation(solEntry, "SOL", amountUSDStr, solUSD)
 
 	usdcEntry := map[string]any{
 		"code":                  "USDC_SOL",
 		"currency":              "USDC",
-		"cid":                   "USDC",
-		"symbol":                "USDC",
 		"name":                  "USD Coin (Solana SPL)",
 		"chain":                 "solana",
 		"network":               s.cfg.SolNetwork,
-		"asset":                 "USDC",
 		"decimals":              6,
 		"min_amount":            "0.01",
 		"token_mint":            usdcMintForNetwork(s.cfg.SolNetwork),
 		"price_usd":             "1.00",
-		"price_usd_numeric":     1.0,
 		"change_24h_pct":        0.0,
 		"price_source":          "peg",
 		"white_label_supported": true,
 		"enabled":               solanaEnabled,
-		"icon":                  s.currencyIconURL("USDC_SOL"),
 		"image_url":             s.currencyIconURL("USDC_SOL"),
 		"whitelabel_request": map[string]any{
 			"endpoint": "/v1/invoices",
 			"method":   "POST",
 			"code":     "USDC_SOL",
-			"currency": "USDC",
-			"chain":    "solana",
-			"asset":    "USDC",
 			"mode":     "whitelabel",
 		},
 	}
@@ -329,30 +305,22 @@ func (s *Server) buildCurrencyCatalogFromSnapshot(solanaEnabled bool, onlyEnable
 	usdtEntry := map[string]any{
 		"code":                  "USDT_SOL",
 		"currency":              "USDT",
-		"cid":                   "USDT",
-		"symbol":                "USDT",
 		"name":                  "Tether USD (Solana SPL)",
 		"chain":                 "solana",
 		"network":               s.cfg.SolNetwork,
-		"asset":                 "USDT",
 		"decimals":              6,
 		"min_amount":            "0.01",
 		"token_mint":            usdtMint,
 		"price_usd":             "1.00",
-		"price_usd_numeric":     1.0,
 		"change_24h_pct":        0.0,
 		"price_source":          "peg",
 		"white_label_supported": true,
 		"enabled":               solanaEnabled,
-		"icon":                  s.currencyIconURL("USDT_SOL"),
 		"image_url":             s.currencyIconURL("USDT_SOL"),
 		"whitelabel_request": map[string]any{
 			"endpoint": "/v1/invoices",
 			"method":   "POST",
 			"code":     "USDT_SOL",
-			"currency": "USDT",
-			"chain":    "solana",
-			"asset":    "USDT",
 			"mode":     "whitelabel",
 		},
 	}
@@ -373,33 +341,25 @@ func (s *Server) buildCurrencyCatalogFromSnapshot(solanaEnabled bool, onlyEnable
 	hypeEntry := map[string]any{
 		"code":                  "HYPE",
 		"currency":              "HYPE",
-		"cid":                   "HYPE",
-		"symbol":                "HYPE",
 		"name":                  "Hyperliquid (HyperEVM)",
 		"chain":                 "hyperevm",
 		"network":               hypeNet,
-		"asset":                 "HYPE",
 		"decimals":              9,
 		"min_amount":            "0.000100000",
 		"change_24h_pct":        hypeChg,
 		"price_source":          hypeSrc,
 		"white_label_supported": true,
 		"enabled":               hypeEnabled,
-		"icon":                  s.currencyIconURL("HYPE"),
 		"image_url":             s.currencyIconURL("HYPE"),
 		"whitelabel_request": map[string]any{
 			"endpoint": "/v1/invoices",
 			"method":   "POST",
 			"code":     "HYPE",
-			"currency": "HYPE",
-			"chain":    "hyperevm",
-			"asset":    "HYPE",
 			"mode":     "whitelabel",
 		},
 	}
 	if hypeUSD > 0 {
 		hypeEntry["price_usd"] = fmt.Sprintf("%.2f", hypeUSD)
-		hypeEntry["price_usd_numeric"] = hypeUSD
 	}
 	applyUSDCalculation(hypeEntry, "HYPE", amountUSDStr, hypeUSD)
 

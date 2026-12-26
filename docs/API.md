@@ -23,11 +23,11 @@ curl -s "https://zacrypt.com/v1/currencies?amount_usd=1.00" \
   "quote_currency": "USD",
   "quote_amount_usd": "1.00",
   "currencies": [
-    { "code": "BTC", "currency": "BTC", "chain": "bitcoin", "image_url": "https://lostmedia.pro/uploads/chain-btc.png", "icon": "https://lostmedia.pro/uploads/chain-btc.png", "price_usd": "49261.18", "estimated_amount": "0.00002030", "estimated_units": 2030, "meets_minimum": true, "min_amount_usd": "0.27" },
-    { "code": "SOL", "currency": "SOL", "chain": "solana", "image_url": "https://lostmedia.pro/uploads/chain-sol.png", "icon": "https://lostmedia.pro/uploads/chain-sol.png", "price_usd": "61.28", "estimated_amount": "0.016318538", "estimated_units": 16318538, "meets_minimum": true, "min_amount_usd": "0.01" },
-    { "code": "USDC_SOL", "currency": "USDC", "chain": "solana", "image_url": "https://lostmedia.pro/uploads/chain-usdc.png", "icon": "https://lostmedia.pro/uploads/chain-usdc.png", "price_usd": "1.00", "estimated_amount": "1.00", "estimated_units": 1000000, "meets_minimum": true, "min_amount_usd": "0.01" },
-    { "code": "USDT_SOL", "currency": "USDT", "chain": "solana", "image_url": "https://lostmedia.pro/uploads/chain-usdt.png", "icon": "https://lostmedia.pro/uploads/chain-usdt.png", "price_usd": "1.00", "estimated_amount": "1.00", "estimated_units": 1000000, "meets_minimum": true, "min_amount_usd": "0.01" },
-    { "code": "HYPE", "currency": "HYPE", "chain": "hyperevm", "image_url": "https://lostmedia.pro/uploads/chain-hype.png", "icon": "https://lostmedia.pro/uploads/chain-hype.png", "price_usd": "69.04", "estimated_amount": "0.014484356", "estimated_units": 14484356, "meets_minimum": true, "min_amount_usd": "0.01" }
+    { "code": "BTC", "currency": "BTC", "chain": "bitcoin", "image_url": "https://lostmedia.pro/uploads/chain-btc.png", "price_usd": "49261.18", "estimated_amount": "0.00002030", "estimated_units": 2030, "meets_minimum": true, "min_amount_usd": "0.27" },
+    { "code": "SOL", "currency": "SOL", "chain": "solana", "image_url": "https://lostmedia.pro/uploads/chain-sol.png", "price_usd": "61.28", "estimated_amount": "0.016318538", "estimated_units": 16318538, "meets_minimum": true, "min_amount_usd": "0.01" },
+    { "code": "USDC_SOL", "currency": "USDC", "chain": "solana", "image_url": "https://lostmedia.pro/uploads/chain-usdc.png", "price_usd": "1.00", "estimated_amount": "1.00", "estimated_units": 1000000, "meets_minimum": true, "min_amount_usd": "0.01" },
+    { "code": "USDT_SOL", "currency": "USDT", "chain": "solana", "image_url": "https://lostmedia.pro/uploads/chain-usdt.png", "price_usd": "1.00", "estimated_amount": "1.00", "estimated_units": 1000000, "meets_minimum": true, "min_amount_usd": "0.01" },
+    { "code": "HYPE", "currency": "HYPE", "chain": "hyperevm", "image_url": "https://lostmedia.pro/uploads/chain-hype.png", "price_usd": "69.04", "estimated_amount": "0.014484356", "estimated_units": 14484356, "meets_minimum": true, "min_amount_usd": "0.01" }
   ]
 }
 ```

@@ -106,6 +106,13 @@ type Config struct {
 	HypePlatformFeeMinWei       string
 	MaxSingleWithdrawalSats     int64
 	AdminEmails                 []string
+
+	// Optional Cloudflare R2 storage for serving chain logos without external CDN dependency
+	R2Endpoint          string
+	R2Bucket            string
+	R2AccessKeyID       string
+	R2SecretAccessKey   string
+	CurrencyIconBaseURL string
 }
 
 func Load() (Config, error) {
@@ -358,6 +365,11 @@ func Load() (Config, error) {
 		HypePlatformTreasuryAddress: hypePlatformTreasury,
 		HypePlatformFeeMinWei:       hypePlatformFeeMinWei,
 		MaxSingleWithdrawalSats:     maxSingleWithdrawalSats,
+		R2Endpoint:                  strings.TrimRight(getEnv("R2_ENDPOINT", ""), "/"),
+		R2Bucket:                    getEnv("R2_BUCKET", ""),
+		R2AccessKeyID:               getEnv("R2_ACCESS_KEY_ID", ""),
+		R2SecretAccessKey:           getEnv("R2_SECRET_ACCESS_KEY", ""),
+		CurrencyIconBaseURL:         strings.TrimRight(getEnv("CURRENCY_ICON_BASE_URL", ""), "/"),
 		AdminEmails:                 adminEmails,
 	}
 

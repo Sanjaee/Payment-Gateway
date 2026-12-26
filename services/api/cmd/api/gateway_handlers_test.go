@@ -88,6 +88,11 @@ func TestBuildCurrencyCatalog(t *testing.T) {
 		if wantCur, ok := wantCodes[code]; !ok || currency != wantCur {
 			t.Fatalf("unexpected entry code=%q currency=%q", code, currency)
 		}
+		imgURL, _ := entry["image_url"].(string)
+		iconURL, _ := entry["icon"].(string)
+		if imgURL == "" || iconURL == "" || imgURL != iconURL {
+			t.Fatalf("expected matching non-empty image_url & icon for %s, got image_url=%q icon=%q", code, imgURL, iconURL)
+		}
 		wlReq, ok := entry["whitelabel_request"].(map[string]any)
 		if !ok || wlReq["code"] != code || wlReq["currency"] != currency || wlReq["endpoint"] != "/v1/invoices" {
 			t.Fatalf("invalid whitelabel_request for %s: %+v", code, entry["whitelabel_request"])
@@ -174,5 +179,40 @@ func TestCurrenciesEndpointRequiresAPIKey(t *testing.T) {
 	router.ServeHTTP(recNoKey, reqNoKey)
 	if recNoKey.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for unauthenticated /v1/currencies, got %d body=%s", recNoKey.Code, recNoKey.Body.String())
+	}
+}
+
+func TestCurrencyIconURLModesAndAllowlist(t *testing.T) {
+	srvDefault := &Server{cfg: config.Config{Network: "mainnet", SolNetwork: "mainnet-beta"}}
+	if got := srvDefault.currencyIconURL("BTC"); got != "https://lostmedia.pro/uploads/chain-btc.png" {
+		t.Fatalf("default icon URL mismatch: %q", got)
+	}
+
+	srvCustom := &Server{cfg: config.Config{CurrencyIconBaseURL: "https://cdn.example.com/coins/"}}
+	if got := srvCustom.currencyIconURL("USDT_SOL"); got != "https://cdn.example.com/coins/usdt.png" {
+		t.Fatalf("custom base icon URL mismatch: %q", got)
+	}
+
+	srvR2 := &Server{
+		cfg: config.Config{
+			PublicBaseURL:     "https://zacrypt.com",
+			R2Endpoint:        "https://example.r2.cloudflarestorage.com",
+			R2Bucket:          "lostmedia",
+			R2AccessKeyID:     "key",
+			R2SecretAccessKey: "secret",
+		},
+	}
+	if got := srvR2.currencyIconURL("HYPE"); got != "https://zacrypt.com/v1/assets/currencies/hype.png" {
+		t.Fatalf("r2 proxy icon URL mismatch: %q", got)
+	}
+
+	router := srvDefault.Router()
+	for _, bad := range []string{"unknown.png", "..%2fsecret", "btc.svg"} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/assets/currencies/"+bad, nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 for %q, got %d", bad, rec.Code)
+		}
 	}
 }

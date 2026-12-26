@@ -67,10 +67,11 @@ Authorization: Bearer pk_test_...:sk_test_...`
   "quote_currency": "USD",
   "quote_amount_usd": "1.00",
   "currencies": [
-    { "code": "BTC", "currency": "BTC", "price_usd": "49261.18", "estimated_amount": "0.00002030", "meets_minimum": true, "min_amount_usd": "0.27" },
-    { "code": "SOL", "currency": "SOL", "price_usd": "61.28", "estimated_amount": "0.016318538", "meets_minimum": true, "min_amount_usd": "0.01" },
-    { "code": "USDC_SOL", "currency": "USDC", "price_usd": "1.00", "estimated_amount": "1.00", "meets_minimum": true, "min_amount_usd": "0.01" },
-    { "code": "USDT_SOL", "currency": "USDT", "price_usd": "1.00", "estimated_amount": "1.00", "meets_minimum": true, "min_amount_usd": "0.01" }
+    { "code": "BTC", "currency": "BTC", "image_url": "https://lostmedia.pro/uploads/chain-btc.png", "icon": "https://lostmedia.pro/uploads/chain-btc.png", "price_usd": "49261.18", "estimated_amount": "0.00002030", "meets_minimum": true, "min_amount_usd": "0.27" },
+    { "code": "SOL", "currency": "SOL", "image_url": "https://lostmedia.pro/uploads/chain-sol.png", "icon": "https://lostmedia.pro/uploads/chain-sol.png", "price_usd": "61.28", "estimated_amount": "0.016318538", "meets_minimum": true, "min_amount_usd": "0.01" },
+    { "code": "USDC_SOL", "currency": "USDC", "image_url": "https://lostmedia.pro/uploads/chain-usdc.png", "icon": "https://lostmedia.pro/uploads/chain-usdc.png", "price_usd": "1.00", "estimated_amount": "1.00", "meets_minimum": true, "min_amount_usd": "0.01" },
+    { "code": "USDT_SOL", "currency": "USDT", "image_url": "https://lostmedia.pro/uploads/chain-usdt.png", "icon": "https://lostmedia.pro/uploads/chain-usdt.png", "price_usd": "1.00", "estimated_amount": "1.00", "meets_minimum": true, "min_amount_usd": "0.01" },
+    { "code": "HYPE", "currency": "HYPE", "image_url": "https://lostmedia.pro/uploads/chain-hype.png", "icon": "https://lostmedia.pro/uploads/chain-hype.png", "price_usd": "69.04", "estimated_amount": "0.014484356", "meets_minimum": true, "min_amount_usd": "0.01" }
   ]
 }`
   },

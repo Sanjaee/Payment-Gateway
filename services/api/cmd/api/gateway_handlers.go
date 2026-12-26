@@ -242,7 +242,8 @@ func (s *Server) buildCurrencyCatalogFromSnapshot(solanaEnabled bool, onlyEnable
 		"price_source":          btcSrc,
 		"white_label_supported": true,
 		"enabled":               true,
-		"icon":                  "",
+		"icon":                  s.currencyIconURL("BTC"),
+		"image_url":             s.currencyIconURL("BTC"),
 		"whitelabel_request": map[string]any{
 			"endpoint": "/v1/invoices",
 			"method":   "POST",
@@ -274,7 +275,8 @@ func (s *Server) buildCurrencyCatalogFromSnapshot(solanaEnabled bool, onlyEnable
 		"price_source":          solSrc,
 		"white_label_supported": true,
 		"enabled":               solanaEnabled,
-		"icon":                  "",
+		"icon":                  s.currencyIconURL("SOL"),
+		"image_url":             s.currencyIconURL("SOL"),
 		"whitelabel_request": map[string]any{
 			"endpoint": "/v1/invoices",
 			"method":   "POST",
@@ -309,7 +311,8 @@ func (s *Server) buildCurrencyCatalogFromSnapshot(solanaEnabled bool, onlyEnable
 		"price_source":          "peg",
 		"white_label_supported": true,
 		"enabled":               solanaEnabled,
-		"icon":                  "",
+		"icon":                  s.currencyIconURL("USDC_SOL"),
+		"image_url":             s.currencyIconURL("USDC_SOL"),
 		"whitelabel_request": map[string]any{
 			"endpoint": "/v1/invoices",
 			"method":   "POST",
@@ -341,7 +344,8 @@ func (s *Server) buildCurrencyCatalogFromSnapshot(solanaEnabled bool, onlyEnable
 		"price_source":          "peg",
 		"white_label_supported": true,
 		"enabled":               solanaEnabled,
-		"icon":                  "",
+		"icon":                  s.currencyIconURL("USDT_SOL"),
+		"image_url":             s.currencyIconURL("USDT_SOL"),
 		"whitelabel_request": map[string]any{
 			"endpoint": "/v1/invoices",
 			"method":   "POST",
@@ -381,7 +385,8 @@ func (s *Server) buildCurrencyCatalogFromSnapshot(solanaEnabled bool, onlyEnable
 		"price_source":          hypeSrc,
 		"white_label_supported": true,
 		"enabled":               hypeEnabled,
-		"icon":                  "",
+		"icon":                  s.currencyIconURL("HYPE"),
+		"image_url":             s.currencyIconURL("HYPE"),
 		"whitelabel_request": map[string]any{
 			"endpoint": "/v1/invoices",
 			"method":   "POST",
